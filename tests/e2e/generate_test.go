@@ -10,12 +10,18 @@ package e2e
 // is shown with what OpenTofu really writes (the import ID comment, with the
 // planted secret as the ID) and, when SPECPLAN_PROVIDER_MIRROR names a provider
 // mirror holding hashicorp/random, with random_password, whose import ID is its
-// sensitive result. These tests do NOT prove that a sensitive attribute becomes
-// a `var.` reference with a `sensitive = true` variable: no provider available
-// offline generates a settable sensitive attribute. That is proved through the
-// runner pipeline, with OpenTofu's generated output imitated, by
-// internal/runner TestGenerateReturnsProcessedRedactedConfig, and per attribute
-// shape by internal/runner/generate_config_test.go.
+// sensitive result. With the mirror, TestLocalGenerateSensitiveAttributeWithRandom
+// asserts scenario 2 against the provider's own schema: every attribute
+// random_password marks sensitive is, in the generated configuration, a
+// reference to a sensitive variable or not written at all, never a value
+// (sensitiveAttrFindings). random_password's sensitive attributes are all
+// computed, so OpenTofu writes none of them: the replacement by a `var.`
+// reference is not reached with this provider, the only one in the mirror, and
+// no provider available offline generates a settable sensitive attribute. That
+// replacement is proved through the runner pipeline, with OpenTofu's generated
+// output imitated, by internal/runner TestGenerateReturnsProcessedRedactedConfig,
+// per attribute shape by internal/runner/generate_config_test.go, and here by
+// the offline TestSensitiveAttrFindings of the check itself.
 // Scenario 3: cloud agents and service callers are refused.
 // checkInvariants then requires that no chunk, CLI output, or log line holds
 // the planted secret in any form and that no state was written.
@@ -35,13 +41,16 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
 
 	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/authz"
 	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/cli"
@@ -286,7 +295,139 @@ import {
 	if strings.Contains(r.both, password) {
 		t.Errorf("CLI output carries the password:\n%s", r.both)
 	}
+	// Scenario 2 itself: every attribute the provider's own schema marks
+	// sensitive is, in the generated configuration, a reference to a
+	// sensitive variable or not there at all (OpenTofu writes no computed-only
+	// attribute), never a value.
+	sensitive := providerSensitiveAttrs(t, mirror, "random", "3.9.1", "random_password")
+	if len(sensitive) == 0 {
+		t.Fatal("the provider's schema marks no attribute of random_password sensitive, so scenario 2 was not tested")
+	}
+	replaced, absent, problems := sensitiveAttrFindings(gen, "random_password", "db", sensitive)
+	for _, p := range problems {
+		t.Error(p)
+	}
+	t.Logf("sensitive attributes of random_password: %v; as variable references: %v; not written: %v", sensitive, replaced, absent)
 	h.checkInvariants(r)
+}
+
+// providerSensitiveAttrs returns the attributes the provider's schema marks
+// sensitive or write-only for a resource type, from `tofu providers schema
+// -json`, installing the provider from the mirror only.
+func providerSensitiveAttrs(t *testing.T, mirror, provider, version, resType string) []string {
+	t.Helper()
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "main.tf"), fmt.Sprintf(`terraform {
+  required_providers {
+    %s = {
+      source  = "hashicorp/%s"
+      version = %q
+    }
+  }
+}
+`, provider, provider, version))
+	cliConfig := filepath.Join(dir, "cli.tfrc")
+	writeFile(t, cliConfig, fmt.Sprintf(`provider_installation {
+  filesystem_mirror {
+    path = %q
+  }
+  direct {
+    exclude = ["*/*/*"]
+  }
+}
+`, mirror))
+	env := []string{"TF_CLI_CONFIG_FILE=" + cliConfig, "TF_IN_AUTOMATION=1", "TF_INPUT=0", "TF_DATA_DIR=" + filepath.Join(dir, ".terraform")}
+	if out, err := run(dir, env, "tofu", "init", "-backend=false", "-no-color"); err != nil {
+		t.Fatalf("tofu init from the mirror: %v\n%s", err, tail(out))
+	}
+	out, err := run(dir, env, "tofu", "providers", "schema", "-json")
+	if err != nil {
+		t.Fatalf("tofu providers schema: %v\n%s", err, tail(out))
+	}
+	var schemas struct {
+		ProviderSchemas map[string]struct {
+			ResourceSchemas map[string]struct {
+				Block struct {
+					Attributes map[string]struct {
+						Sensitive bool `json:"sensitive"`
+						WriteOnly bool `json:"write_only"`
+					} `json:"attributes"`
+				} `json:"block"`
+			} `json:"resource_schemas"`
+		} `json:"provider_schemas"`
+	}
+	if err := decodeFirstJSON(out, &schemas); err != nil {
+		t.Fatalf("tofu providers schema: %v", err)
+	}
+	var attrs []string
+	found := false
+	for _, p := range schemas.ProviderSchemas {
+		rs, ok := p.ResourceSchemas[resType]
+		if !ok {
+			continue
+		}
+		found = true
+		for name, a := range rs.Block.Attributes {
+			if a.Sensitive || a.WriteOnly {
+				attrs = append(attrs, name)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no provider in the mirror has %s", resType)
+	}
+	slices.Sort(attrs)
+	return attrs
+}
+
+// sensitiveAttrFindings checks US8 scenario 2 on generated configuration: in
+// resource resType.resName, each of the sensitive attributes is either a
+// reference to an input variable the configuration declares with sensitive =
+// true (replaced), or not written (absent). Anything else, a literal, null, or
+// a reference to a variable that is not sensitive, is a problem; so is
+// configuration that does not parse or lacks the resource.
+func sensitiveAttrFindings(gen, resType, resName string, sensitive []string) (replaced, absent, problems []string) {
+	f, diags := hclsyntax.ParseConfig([]byte(gen), "generated.tf", hcl.InitialPos)
+	if diags.HasErrors() {
+		return nil, nil, []string{"the generated configuration does not parse: " + diags.Error()}
+	}
+	body := f.Body.(*hclsyntax.Body)
+	sensitiveVars := map[string]bool{}
+	var res *hclsyntax.Body
+	for _, b := range body.Blocks {
+		switch {
+		case b.Type == "variable" && len(b.Labels) == 1:
+			if a, ok := b.Body.Attributes["sensitive"]; ok {
+				if v, d := a.Expr.Value(nil); !d.HasErrors() && v.Type() == cty.Bool && v.True() {
+					sensitiveVars[b.Labels[0]] = true
+				}
+			}
+		case b.Type == "resource" && len(b.Labels) == 2 && b.Labels[0] == resType && b.Labels[1] == resName:
+			res = b.Body
+		}
+	}
+	if res == nil {
+		return nil, nil, []string{fmt.Sprintf("the generated configuration has no resource %s.%s", resType, resName)}
+	}
+	for _, name := range sensitive {
+		a, ok := res.Attributes[name]
+		if !ok {
+			absent = append(absent, name)
+			continue
+		}
+		tr, isRef := a.Expr.(*hclsyntax.ScopeTraversalExpr)
+		if !isRef || len(tr.Traversal) != 2 || tr.Traversal.RootName() != "var" {
+			problems = append(problems, fmt.Sprintf("sensitive attribute %s of %s.%s is written as a value, not a variable reference", name, resType, resName))
+			continue
+		}
+		v, _ := tr.Traversal[1].(hcl.TraverseAttr)
+		if !sensitiveVars[v.Name] {
+			problems = append(problems, fmt.Sprintf("sensitive attribute %s of %s.%s refers to var.%s, which is not declared with sensitive = true", name, resType, resName, v.Name))
+			continue
+		}
+		replaced = append(replaced, name)
+	}
+	return replaced, absent, problems
 }
 
 // Scenario 3: a cloud agent and a service caller asking for generate are
@@ -403,4 +544,40 @@ func TestLocalGenerateThroughMCPAndOnlyForItsCaller(t *testing.T) {
 	}
 	m.stop()
 	h.checkInvariants(append(outs, cliResult{both: m.stdout.String() + m.stderr.String()})...)
+}
+
+// The scenario 2 check accepts a sensitive attribute only as a reference to a
+// sensitive variable, or not written; a value, a null, or a reference to a
+// variable that is not sensitive fails it.
+func TestSensitiveAttrFindings(t *testing.T) {
+	const good = `resource "x_secret" "a" {
+  name  = "n"
+  value = var.x_secret_a_value
+}
+
+variable "x_secret_a_value" {
+  type      = string
+  sensitive = true
+}
+`
+	replaced, absent, problems := sensitiveAttrFindings(good, "x_secret", "a", []string{"token", "value"})
+	if !slices.Equal(replaced, []string{"value"}) || !slices.Equal(absent, []string{"token"}) || len(problems) != 0 {
+		t.Errorf("good: replaced %v, absent %v, problems %v", replaced, absent, problems)
+	}
+	for name, gen := range map[string]string{
+		"a literal":          `resource "x_secret" "a" { value = "hunter2" }`,
+		"null":               `resource "x_secret" "a" { value = null }`,
+		"not sensitive":      "resource \"x_secret\" \"a\" { value = var.v }\nvariable \"v\" { type = string }\n",
+		"sensitive false":    "resource \"x_secret\" \"a\" { value = var.v }\nvariable \"v\" { sensitive = false }\n",
+		"an undeclared var":  `resource "x_secret" "a" { value = var.v }`,
+		"a local":            `resource "x_secret" "a" { value = local.v }`,
+		"an interpolation":   "resource \"x_secret\" \"a\" { value = \"${var.v}\" }\nvariable \"v\" { sensitive = true }\n",
+		"no such resource":   `resource "x_secret" "b" { name = "n" }`,
+		"not HCL":            `resource "x_secret" "a" {`,
+		"a nested attribute": "resource \"x_secret\" \"a\" { value = var.v.inner }\nvariable \"v\" { sensitive = true }\n",
+	} {
+		if _, _, problems := sensitiveAttrFindings(gen, "x_secret", "a", []string{"value"}); len(problems) == 0 {
+			t.Errorf("%s: accepted:\n%s", name, gen)
+		}
+	}
 }

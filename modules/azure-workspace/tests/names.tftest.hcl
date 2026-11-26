@@ -193,7 +193,10 @@ run "module_grants_accepted_reads" {
   }
 }
 
-run "runner_has_no_table_role_and_scoped_blob_access" {
+# The whole set of the identity's roles (no Table Storage role among them) and
+# the whole blob condition are in runner_roles.tftest.hcl; this run checks the
+# parts that carry the workspace's name.
+run "runner_blob_access_is_scoped_to_its_own_workspace" {
   command = plan
   variables {
     workspace = "payments-dev"

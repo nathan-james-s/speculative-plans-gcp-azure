@@ -111,6 +111,9 @@ const (
 	// secrets, or issues or decrypts credentials, and is not on the catalog's
 	// data_source_allowlist.
 	TFDataContent = "tf.data_content"
+	// TFDataLocalCommand: data "local_command", which the hashicorp/local
+	// provider (2.6.0 and later) reads by running a program.
+	TFDataLocalCommand = "tf.data_local_command"
 )
 
 // Backend rules.

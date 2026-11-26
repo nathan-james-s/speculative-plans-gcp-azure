@@ -113,6 +113,7 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	default:
 		err = usageErrorf("unknown command %q; run `iac help`", cmd)
 	}
+	err = a.interruption(ctx, cmd, err)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return ExitNoChanges

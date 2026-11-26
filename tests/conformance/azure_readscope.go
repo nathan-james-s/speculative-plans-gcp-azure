@@ -274,7 +274,7 @@ func judgeList(err error, got int, operatorErr error, operator int) error {
 		return nil
 	}
 	if operatorErr != nil {
-		return fmt.Errorf("the operator's read of the same list failed, so an empty answer proves nothing: %w", operatorErr)
+		return preparation("the operator's read of the same list, without which an empty answer proves nothing", operatorErr)
 	}
 	if operator == 0 {
 		return errors.New("the list is empty for the operator too, so an empty answer proves nothing")

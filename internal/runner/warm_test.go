@@ -95,9 +95,11 @@ func TestWarmWaitKeepsWaitingAfterALostClaim(t *testing.T) {
 	if err != nil || id != third || failing {
 		t.Fatalf("Next = %q, %v", id, err)
 	}
+	// Only the claims of the lost and the failed run are read back, never a
+	// run's request or bundle.
 	_, gets := spy.calls()
 	for _, g := range gets {
-		if g != model.ClaimKey("payments-dev", claimRunID) {
+		if g != model.ClaimKey("payments-dev", claimRunID) && g != model.ClaimKey("payments-dev", second) {
 			t.Errorf("read %s while waiting", g)
 		}
 	}
@@ -188,8 +190,8 @@ func TestWarmWaitAcknowledgesHeldOffersOnceSettled(t *testing.T) {
 
 // A claim that fails for any reason other than "taken" leaves a held offer
 // unacknowledged, so that it comes back for the job, after claimAttempts
-// tries; nothing of the run is read, and the wait ends with ErrOfferLeft so
-// that the instance stops taking offers.
+// tries; nothing of the run but its (absent) claim is read, and the wait ends
+// with ErrOfferLeft so that the instance stops taking offers.
 func TestWarmWaitLeavesAHeldOfferWhenTheClaimFails(t *testing.T) {
 	spy := &spyBlobs{BlobStore: memory.NewBlobStore(), putErr: errors.New("storage unavailable")}
 	h := &heldOffers{offers: []Offer{{Workspace: "payments-dev", RunID: claimRunID}, {Workspace: "payments-dev", RunID: claimRunID}}}
@@ -200,9 +202,16 @@ func TestWarmWaitLeavesAHeldOfferWhenTheClaimFails(t *testing.T) {
 	if got := h.ackedIDs(); len(got) != 0 {
 		t.Errorf("acknowledged %v after a failed claim", got)
 	}
+	// Each failed create is followed by one read of the claim itself, which
+	// finds none; nothing else of the run is read.
 	puts, gets := spy.calls()
-	if len(puts) != claimAttempts || len(gets) != 0 {
-		t.Errorf("puts %v gets %v, want %d claim attempts and nothing read", puts, gets, claimAttempts)
+	if len(puts) != claimAttempts || len(gets) != claimAttempts {
+		t.Errorf("puts %v gets %v, want %d claim attempts, each read back", puts, gets, claimAttempts)
+	}
+	for _, g := range gets {
+		if g != model.ClaimKey("payments-dev", claimRunID) {
+			t.Errorf("read %s after a failed claim", g)
+		}
 	}
 	if len(h.offers) != 1 {
 		t.Errorf("%d offers left, want 1: the instance must stop taking offers", len(h.offers))
@@ -274,5 +283,37 @@ func TestWarmWaitStoppedBeforeTheClaimLeavesTheOffer(t *testing.T) {
 	}
 	if puts, _ := spy.calls(); len(puts) != 0 {
 		t.Errorf("claimed %v after the stop", puts)
+	}
+}
+
+// A held offer whose every claim attempt reports an error, the last of which
+// was written all the same, is this instance's: the claim read back carries
+// its nonce. Without the read-back the offer would be left for the job, which
+// would find a claim that is not its own and execute nothing.
+func TestWarmWaitOwnsAClaimThatLandedOnTheLastAttempt(t *testing.T) {
+	blobs := &landedButErrored{BlobStore: memory.NewBlobStore(), landOn: claimAttempts}
+	h := &heldOffers{offers: []Offer{{Workspace: "payments-dev", RunID: claimRunID}}}
+	id, err := WarmWait{Offers: h.source, Claimer: newClaimer(blobs, model.ExecutorWarm, "warm"), RetryWait: time.Millisecond}.Next(context.Background())
+	if err != nil || id != claimRunID {
+		t.Fatalf("Next = %q, %v: the instance's own claim landed, so the run is its own", id, err)
+	}
+	if blobs.tries != claimAttempts {
+		t.Errorf("%d claim attempts, want %d", blobs.tries, claimAttempts)
+	}
+	if got := h.ackedIDs(); !slices.Equal(got, []string{claimRunID}) {
+		t.Errorf("acknowledged %v", got)
+	}
+}
+
+// The same for an offer that is not held (one attempt, as on GCP).
+func TestWarmWaitOwnsAnUnheldClaimThatLandedButErrored(t *testing.T) {
+	blobs := &landedButErrored{BlobStore: memory.NewBlobStore(), landOn: 1}
+	src, _ := offerList(nil, Offer{Workspace: "payments-dev", RunID: claimRunID})
+	// An instance that does not own the run keeps waiting, so the wait is bounded.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	id, err := WarmWait{Offers: src, Claimer: newClaimer(blobs, model.ExecutorWarm, "warm")}.Next(ctx)
+	if err != nil || id != claimRunID {
+		t.Fatalf("Next = %q, %v: the instance's own claim landed, so the run is its own", id, err)
 	}
 }

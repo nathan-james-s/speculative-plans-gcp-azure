@@ -36,9 +36,10 @@ type Claimer struct {
 	Blobs     iface.BlobStore
 	Workspace string
 	Executor  model.Executor
-	// Nonce is random per process (NewNonce). A create the blob store retried
-	// after it had already succeeded comes back as ErrExists; the claim read
-	// back then carries this nonce, and the run is this process's.
+	// Nonce is random per process (NewNonce). A create that succeeded may
+	// still report ErrExists (the blob store retried it) or another error (its
+	// answer was lost); the claim read back then carries this nonce, and the
+	// run is this process's.
 	Nonce string
 	// Instance names the container instance; StartedAt is the process start.
 	// Both are informative only.
@@ -62,7 +63,10 @@ func NewNonce() (string, error) {
 // Claim creates runID's claim. It returns nil when this process owns the run,
 // ErrClaimTaken when another runner does, and any other error when the claim's
 // state is unknown: then the run is not executed here, and the API times it out
-// as it does when an execution dies.
+// as it does when an execution dies. When the create does not report success,
+// the claim is read back, and the claim found there decides: this process's
+// own nonce means the run is its own, even though the create reported an
+// error.
 func (c *Claimer) Claim(ctx context.Context, runID string) error {
 	if !ValidRunID(runID) {
 		return fmt.Errorf("claim: invalid run ID %q", runID)
@@ -94,28 +98,30 @@ func (c *Claimer) Claim(ctx context.Context, runID string) error {
 		return err
 	}
 	key := model.ClaimKey(c.Workspace, runID)
-	err = c.Blobs.Put(ctx, key, bytes.NewReader(data), true)
-	if err == nil {
+	putErr := c.Blobs.Put(ctx, key, bytes.NewReader(data), true)
+	if putErr == nil {
 		return nil
 	}
-	if !errors.Is(err, iface.ErrExists) {
-		return fmt.Errorf("claim: %w", err)
-	}
+	// Whatever the create reported, the claim that is in storage decides. A
+	// create that reports ErrExists may be this process's own, retried by the
+	// blob store after it had succeeded. A create that reports any other
+	// error may have been written all the same (its answer was lost): if it
+	// was, and this process gave up, the run would be lost, because every
+	// later runner finds a claim that is not its own and executes nothing.
 	held, err := ReadClaim(ctx, c.Blobs, c.Workspace, runID)
-	if err != nil {
-		if errors.Is(err, errMalformedClaim) {
-			// Whoever wrote it, it is not this process's own claim, which is
-			// always well formed.
-			return ErrClaimTaken
-		}
-		return fmt.Errorf("claim: reading back the existing claim: %w", err)
-	}
-	if held.Nonce == c.Nonce {
-		// This process's own create, retried by the blob store after it had
-		// succeeded.
+	switch {
+	case err == nil && held.Nonce == c.Nonce:
 		return nil
+	case err == nil, errors.Is(err, errMalformedClaim):
+		// Another process's claim. A malformed one is not this process's
+		// own, which is always well formed.
+		return ErrClaimTaken
+	case errors.Is(putErr, iface.ErrExists):
+		return fmt.Errorf("claim: reading back the existing claim: %w", err)
+	default:
+		// No claim was found, or it can't be read: the state is unknown.
+		return fmt.Errorf("claim: %w", putErr)
 	}
-	return ErrClaimTaken
 }
 
 // ErrRunLeft means a runner that holds a run's dispatch message could not

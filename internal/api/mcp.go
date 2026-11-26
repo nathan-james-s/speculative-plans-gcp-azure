@@ -251,7 +251,104 @@ func (s *Server) PostMcp(w http.ResponseWriter, r *http.Request, _ gen.PostMcpPa
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	r.ContentLength = int64(len(body))
-	s.mcpHandler.ServeHTTP(w, r)
+	tw := &mcpErrorWriter{ResponseWriter: w}
+	s.mcpHandler.ServeHTTP(tw, r)
+	if tw.status != 0 {
+		s.problem(w, r, s.mcpTransportProblem(r, tw))
+	}
+}
+
+// mcpErrorWriter holds back an error answer of the MCP transport. The SDK
+// answers a request it won't serve (a Content-Type that isn't JSON, an Accept
+// header without both of its media types, an unknown protocol version, a
+// malformed message) in its own words: plain text or a bare JSON-RPC error,
+// with statuses the contract does not list for /mcp, 415 among them. Every
+// error of this API is a problem document with a status its operation
+// documents, so an answer of 400 or above is captured here, not sent, and
+// PostMcp answers with a problem in its place. Anything below 400 passes
+// through untouched.
+type mcpErrorWriter struct {
+	http.ResponseWriter
+	status int // the held-back status; 0 while the answer passes through
+	body   bytes.Buffer
+}
+
+// How much of the transport's own answer is read, and how much of its message
+// is passed on.
+const (
+	mcpErrorCapture = 4 << 10
+	mcpErrorDetail  = 300
+)
+
+func (w *mcpErrorWriter) WriteHeader(code int) {
+	if w.status != 0 {
+		return
+	}
+	if code >= http.StatusBadRequest {
+		w.status = code
+		return
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *mcpErrorWriter) Write(b []byte) (int, error) {
+	if w.status != 0 {
+		if room := mcpErrorCapture - w.body.Len(); room > 0 {
+			w.body.Write(b[:min(room, len(b))])
+		}
+		return len(b), nil
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+// Flush passes through unless the answer is being held back.
+func (w *mcpErrorWriter) Flush() {
+	if w.status != 0 {
+		return
+	}
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// mcpTransportProblem is the problem document for an error answer the MCP
+// transport gave: 403 stays a refusal (`authorization`), 413 stays 413, a
+// server error becomes the opaque internal error, and everything else (the
+// transport's 400, 404, 405, 406, 409 and 415) is a malformed request: 400.
+// The detail is the transport's own message, which is about the request's
+// headers and shape and is the caller's to read.
+func (s *Server) mcpTransportProblem(r *http.Request, w *mcpErrorWriter) *apierr.Problem {
+	// What the transport set for its own answer does not describe the problem.
+	h := w.Header()
+	for _, k := range []string{"Content-Type", "Content-Length", "X-Content-Type-Options", "Allow"} {
+		h.Del(k)
+	}
+	msg := strings.TrimSpace(w.body.String())
+	var rpc struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(msg), &rpc) == nil && rpc.Error.Message != "" {
+		msg = rpc.Error.Message
+	}
+	if len(msg) > mcpErrorDetail {
+		msg = msg[:mcpErrorDetail]
+	}
+	msg = strings.ToValidUTF8(msg, "")
+	switch {
+	case w.status >= http.StatusInternalServerError:
+		s.log.ErrorContext(r.Context(), "the MCP transport failed", "status", w.status, "error", msg)
+		return internalProblem()
+	case w.status == http.StatusRequestEntityTooLarge:
+		return tooLarge(mcpBody)
+	case w.status == http.StatusForbidden:
+		return apierr.New(apierr.CheckAuthorization, "Not allowed", "The MCP endpoint refused the request: "+msg)
+	}
+	if msg == "" {
+		msg = http.StatusText(w.status)
+	}
+	return invalid("The MCP endpoint did not accept the request: " + msg)
 }
 
 // sameOrigin reports whether a request carries no browser origin, or only this

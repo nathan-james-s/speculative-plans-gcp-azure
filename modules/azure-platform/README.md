@@ -15,7 +15,7 @@ Shared platform resources for the Azure host, minimal profile. Used by `deploy/a
 | Entra applications | API (single tenant, v2 tokens, assignment required, `caller` app role, `access_as_user` scope; access tokens carry the optional claims `idtyp`, `xms_act_fct`, `xms_sub_fct`, which tell an agent identity's token from a developer's) and two pre-authorized public clients, CLI and agent, with redirect URIs `http://127.0.0.1` and `http://localhost`. The identifier URI and the pre-authorizations are one Microsoft Graph write (`msgraph_update_resource`) that destroy leaves to the application's deletion. No secrets or certificates. Owned by the deployer. |
 | Image mirror | With `image_mirror`: an Azure Container Registry, Basic, no admin user, with an artifact cache rule per image (`mirror/planapi`, `mirror/runner`). Fixed cost about 5.07 USD a month (0.1666 USD a day). The `images` output gives the rewritten references and `image_registry` the registry the API and workspaces pull from. Refused together with `image_registry`, and for upstreams the cache can't read anonymously. |
 | Runner blob role | Custom role with `blobs/read` and `blobs/add/action` only (no write, no delete). Assigned per workspace with an ABAC condition in `modules/azure-workspace`. |
-| Budget | Optional subscription budget with email alerts. |
+| Budget | Optional subscription budget with email alerts at 80% spent and 100% forecast. The `budget` output names it, or is null when none is configured. |
 
 The API gets `SPECPLAN_TRUSTED_PROXY_HOPS` from `trusted_proxy_hops` (default 1): the
 Container Apps ingress is the one proxy that appends to `X-Forwarded-For`, on either profile.

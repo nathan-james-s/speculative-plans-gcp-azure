@@ -219,8 +219,9 @@ func TestScannerRealProcessEnvironment(t *testing.T) {
 }
 
 // As root, as the runner image runs, the scanner runs as the tool user, never
-// as root. It needs root, so it is skipped elsewhere (CI runs it in a root
-// container, as it does TestUntrustedToolsNeverRunAsRoot).
+// as root. It needs root, so it is skipped elsewhere; `make test-root`, which
+// CI calls, runs it in a root container with the other root-only tests
+// (TestMakeTestRootRunsEveryRootOnlyTest keeps that target's list complete).
 func TestScannerRunsAsToolUserAsRoot(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root: the runner image runs the runner as root and the tools as the tool user")

@@ -31,6 +31,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -873,8 +874,10 @@ func (h *AzureHost) ToolEnv(ctx context.Context, id Identity) ([]string, error) 
 	}, nil
 }
 
-// denied converts an Azure error into a *DeniedError when access control
-// refused the request.
+// denied converts an Azure error into a *DeniedError when the cloud refused
+// the request, recording which control refused it (azureRefusalSource). A
+// failure of the suite's own preparation is never a refusal of the attempt:
+// *PreparationError does not unwrap, so it passes through unchanged.
 func denied(err error) error {
 	if err == nil {
 		return nil
@@ -883,7 +886,7 @@ func denied(err error) error {
 	if errors.As(err, &re) {
 		switch re.StatusCode {
 		case http.StatusForbidden, http.StatusUnauthorized:
-			return &DeniedError{Status: re.StatusCode, Code: re.ErrorCode}
+			return &DeniedError{Status: re.StatusCode, Code: re.ErrorCode, By: azureRefusalSource(re.ErrorCode, re.Error())}
 		}
 		return fmt.Errorf("HTTP %d %s", re.StatusCode, re.ErrorCode)
 	}
@@ -891,10 +894,42 @@ func denied(err error) error {
 	if errors.As(err, &rest) {
 		switch rest.Status {
 		case http.StatusForbidden, http.StatusUnauthorized:
-			return &DeniedError{Status: rest.Status, Code: rest.Code}
+			return &DeniedError{Status: rest.Status, Code: rest.Code, By: azureRefusalSource(rest.Code, rest.Message)}
 		}
 	}
 	return err
+}
+
+// azureNetworkRefusals are the error codes and message fragments Azure uses
+// when a store's network rules refuse a request, whatever roles the identity
+// holds:
+//
+//   - Storage answers 403 AuthorizationFailure ("This request is not
+//     authorized to perform this operation.") for a request its firewall or
+//     private-endpoint setting refuses; a missing data role is
+//     AuthorizationPermissionMismatch ("... using this permission.");
+//   - Key Vault answers 403 Forbidden with the inner code ForbiddenByFirewall
+//     (address not allowed) or ForbiddenByConnection (public access off); a
+//     missing role is ForbiddenByRbac;
+//   - other services name public network access being disabled.
+var azureNetworkRefusals = []string{
+	"ForbiddenByFirewall", "ForbiddenByConnection", "NetworkAclsValidationFailure", "IpAuthorizationFailure",
+	"PublicNetworkAccessDisabled", "Public network access is disabled", "Client address is not authorized",
+}
+
+// azureRefusalSource says which control an Azure 401 or 403 came from: its
+// network rules when the code or the error text names them, else access
+// control.
+func azureRefusalSource(code, text string) RefusalSource {
+	if code == "AuthorizationFailure" {
+		return ByNetwork
+	}
+	for _, frag := range azureNetworkRefusals {
+		if code == frag || strings.Contains(text, frag) {
+			return ByNetwork
+		}
+	}
+	return ByAccessControl
 }
 
 // preconditionFailed is the answer to an authorized write whose If-Match did
@@ -1072,6 +1107,12 @@ func (h *AzureHost) try(ctx context.Context, id Identity, a Action) error {
 	case SharedKeyAccess:
 		return h.trySharedKey(ctx)
 	case AnonymousAccess:
+		// Positive control: the same list, at the same URL, as the operator. A
+		// wrong URL fails here, so the anonymous answer below is known to be
+		// about a container that exists and can be listed.
+		if _, err := h.ListBlobs(ctx, "conformance-anonymous-control/"); err != nil {
+			return preparation("listing the platform container as the operator (the control for the anonymous request)", err)
+		}
 		return tryAnonymous(ctx, h.stores["blobs"])
 	case CreateAppendBlob, AppendPlatformBlob, OverwriteAsAppendBlob:
 		cc, err := platform()
@@ -1159,7 +1200,7 @@ func (h *AzureHost) tryAppendBlob(ctx context.Context, cc *container.Client, a A
 	}
 	typ, err := h.blobType(ctx, a.Key)
 	if err != nil {
-		return fmt.Errorf("reading %s as the operator: %w", a.Key, err)
+		return preparation("reading the type of "+a.Key+" as the operator", err)
 	}
 	body := streaming.NopCloser(bytes.NewReader([]byte("x")))
 	if typ == blob.BlobTypeAppendBlob {
@@ -1219,26 +1260,52 @@ func (h *AzureHost) trySharedKey(ctx context.Context) error {
 		} `json:"keys"`
 	}
 	if err := h.rest.Do(ctx, http.MethodPost, permcheck.ARMEndpoint+h.platformAccountID()+"/listKeys?api-version=2023-05-01", nil, &keys); err != nil {
-		return fmt.Errorf("listing keys: %w", err)
+		return preparation("listing the platform account's keys as the operator", err)
 	}
 	if len(keys.Keys) == 0 {
-		return errors.New("the account returned no keys")
+		return preparation("listing the platform account's keys as the operator", errors.New("the account returned no keys"))
 	}
 	u, _ := url.Parse(h.stores["blobs"])
 	acct := strings.Split(u.Host, ".")[0]
 	kc, err := azblob.NewSharedKeyCredential(acct, keys.Keys[0].Value)
 	if err != nil {
-		return err
+		return preparation("building the shared-key credential", err)
 	}
 	cc, err := container.NewClientWithSharedKeyCredential(h.stores["blobs"], kc, nil)
 	if err != nil {
-		return err
+		return preparation("building the shared-key client", err)
 	}
 	_, err = cc.NewListBlobsFlatPager(nil).NextPage(ctx)
-	if err == nil {
+	return sharedKeyAnswer(err)
+}
+
+// sharedKeyAnswer reads the answer to a request signed with a valid shared
+// key. The guarantee is that the account refuses key authentication as such
+// (403 KeyBasedAuthenticationNotPermitted): any other refusal (a network
+// rule, a signature the service did not accept) does not show that.
+func sharedKeyAnswer(err error) error {
+	var re *azcore.ResponseError
+	switch {
+	case err == nil:
 		return errAllowed
+	case errors.As(err, &re) && re.StatusCode == http.StatusForbidden && re.ErrorCode == "KeyBasedAuthenticationNotPermitted":
+		return &DeniedError{Status: re.StatusCode, Code: re.ErrorCode}
+	case errors.As(err, &re):
+		return fmt.Errorf("the shared-key request was not refused as key authentication (KeyBasedAuthenticationNotPermitted): HTTP %d %s", re.StatusCode, re.ErrorCode)
 	}
 	return err
+}
+
+// anonymousRefusals are the answers Azure Storage gives an anonymous list of a
+// container that exists in an account with public access turned off: 401
+// NoAuthenticationInformation (no credential on a request that needs one; what
+// a deployment answers, docs/validation-azure.md) or 409
+// PublicAccessNotPermitted. Nothing else is a refusal of anonymous access. In
+// particular 404 is not: it is also what a wrong account, container, or URL
+// answers, and Try checks the URL with the operator's own list first.
+var anonymousRefusals = map[int][]string{
+	http.StatusUnauthorized: {"NoAuthenticationInformation"},
+	http.StatusConflict:     {"PublicAccessNotPermitted"},
 }
 
 // tryAnonymous lists the platform container with no credential.
@@ -1255,16 +1322,14 @@ func tryAnonymous(ctx context.Context, containerURL string) error {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	code := resp.Header.Get("x-ms-error-code")
-	switch resp.StatusCode {
-	case http.StatusOK:
+	if resp.StatusCode == http.StatusOK {
 		return errAllowed
-	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict:
-		// Storage answers an anonymous request to a private container as if it
-		// did not exist (404 ResourceNotFound) or names the refusal
-		// (409 PublicAccessNotPermitted).
+	}
+	if slices.Contains(anonymousRefusals[resp.StatusCode], code) {
 		return &DeniedError{Status: resp.StatusCode, Code: code}
 	}
-	return fmt.Errorf("anonymous list: HTTP %d %s %s", resp.StatusCode, code, body)
+	return fmt.Errorf("anonymous list: HTTP %d %s is not a refusal of anonymous access (want 401 NoAuthenticationInformation or 409 PublicAccessNotPermitted): %s",
+		resp.StatusCode, code, body)
 }
 
 // ListBlobs implements Host, as the operator.

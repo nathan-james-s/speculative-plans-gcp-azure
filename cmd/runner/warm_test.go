@@ -36,14 +36,24 @@ type spyBlobs struct {
 	gets    []string
 	putErr  error
 	retried bool // Put writes, then reports ErrExists
+	// landOn, with putErr set, makes the Put with this number (from 1) write
+	// before it reports putErr, as when a create succeeds and its answer is
+	// lost.
+	landOn int
 }
 
 func (s *spyBlobs) Put(ctx context.Context, key string, r io.Reader, ifAbsent bool) error {
 	s.mu.Lock()
 	s.puts = append(s.puts, key)
 	putErr, retried := s.putErr, s.retried
+	land := s.landOn == len(s.puts)
 	s.mu.Unlock()
 	if putErr != nil {
+		if land {
+			if err := s.BlobStore.Put(ctx, key, r, ifAbsent); err != nil {
+				return err
+			}
+		}
 		return putErr
 	}
 	if err := s.BlobStore.Put(ctx, key, r, ifAbsent); err != nil {
@@ -677,6 +687,17 @@ func TestJobClaims(t *testing.T) {
 		p.blobs.retried = true
 		if code := p.run(context.Background()); code != 0 || len(p.executed) != 1 {
 			t.Fatalf("exit %d executed %v", code, p.executed)
+		}
+	})
+	// The create was written although it reported an error: the claim read
+	// back is this job's own, so it executes the run. No other execution
+	// would (the claim keeps every other runner out).
+	t.Run("store error after the claim landed", func(t *testing.T) {
+		p := newTestProc(t, config.ModeJob)
+		p.env["SPECPLAN_RUN_ID"], p.env["SPECPLAN_RUN_CLAIM"] = runA, "true"
+		p.blobs.putErr, p.blobs.landOn = errors.New("connection reset"), 1
+		if code := p.run(context.Background()); code != 0 || len(p.executed) != 1 {
+			t.Fatalf("exit %d executed %v: the job's own claim landed, so it must execute the run", code, p.executed)
 		}
 	})
 	t.Run("store error", func(t *testing.T) {

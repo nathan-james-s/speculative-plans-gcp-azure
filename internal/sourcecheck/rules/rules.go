@@ -69,6 +69,7 @@ type bundle struct {
 	vroot   string
 	report  report
 	modules map[string]*module
+	dirs    map[string]bool // the bundle's directories; see hasDir
 
 	approvedProviders map[string]bool
 	envAllowed        map[string]bool

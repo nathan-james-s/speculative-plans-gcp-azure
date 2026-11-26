@@ -28,7 +28,7 @@ locals {
   }
 
   # Assignments as model.Assignment, in the form internal/auth and internal/authz
-  # expect (T097): GitHub repositories become github:<owner id>/<repository id>
+  # expect: GitHub repositories become github:<owner id>/<repository id>
   # cloud agents; service callers carry their quota, which the Plan API requires
   # (internal/authz/quota.go). An Entra agent identity listed as a service caller
   # is written as a cloud agent, because that is what the Plan API makes of its
@@ -82,7 +82,7 @@ locals {
   ))
 
   # Every workspace's azurerm state locations, so each workspace module can refuse
-  # an overlap with another workspace's (T075).
+  # an overlap with another workspace's.
   state_locations = flatten([for ws, w in local.workspaces : [for l in w.state_locations : {
     workspace = ws
     account   = l.account

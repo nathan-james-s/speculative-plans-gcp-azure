@@ -30,6 +30,12 @@ workspaces (every workspace's runner logs, the audit copy), `Microsoft.Insights/
 and diagnostics). With Reader on the platform's subscription, a plan identity could read
 another workspace's runner output in the logs.
 
+A read scope is a subscription (its ID, or `/subscriptions/<id>`) or a resource group
+(`/subscriptions/<id>/resourceGroups/<name>`); the module refuses any other shape whoever
+calls it. A management group or the root scope contains the platform's resource group, and a
+single resource may be inside it, and neither can be told apart from an ordinary scope by
+comparing it with the platform's subscription and resource group.
+
 So the module refuses a read scope that is the platform's resource group, and on a scope that
 contains it grants the custom role above instead of Reader. Its `NotActions` subtract from
 that role only; they are not a deny. So `extra_read_actions` that match one of them are

@@ -386,7 +386,9 @@ func (h *GCPHost) call(ctx context.Context, id Identity, method, rawURL string, 
 	if id != "" {
 		tok, err := h.accessToken(ctx, id)
 		if err != nil {
-			return nil, err
+			// The operator asks for the identity's token: its failure is the
+			// suite's, not a refusal of the request about to be made.
+			return nil, preparation("getting a token as "+string(id)+" through the operator", err)
 		}
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
@@ -405,12 +407,29 @@ func (h *GCPHost) call(ctx context.Context, id Identity, method, rawURL string, 
 	return data, nil
 }
 
+// gcpDenied converts a Google API error into a *DeniedError when the cloud
+// refused the request, recording which control refused it. A failure of the
+// suite's own preparation is never a refusal of the attempt: *PreparationError
+// does not unwrap, so it passes through unchanged.
 func gcpDenied(err error) error {
 	var re *permcheck.RESTError
 	if errors.As(err, &re) && (re.Status == http.StatusForbidden || re.Status == http.StatusUnauthorized) {
-		return &DeniedError{Status: re.Status, Code: re.Code}
+		return &DeniedError{Status: re.Status, Code: re.Code, By: gcpRefusalSource(re.Message)}
 	}
 	return err
+}
+
+// gcpRefusalSource says which control a Google 401 or 403 came from. A VPC
+// Service Controls perimeter and a bucket's IP filter refuse with 403 like IAM
+// does; their messages name them.
+func gcpRefusalSource(message string) RefusalSource {
+	for _, frag := range []string{"vpcServiceControlsUniqueIdentifier", "VPC Service Controls", "SECURITY_POLICY_VIOLATED",
+		"organization's policy", "IP filtering", "ip filter"} {
+		if strings.Contains(message, frag) {
+			return ByNetwork
+		}
+	}
+	return ByAccessControl
 }
 
 func gcpStatus(err error, status int) bool {
@@ -831,7 +850,7 @@ func (h *GCPHost) try(ctx context.Context, id Identity, a Action) error {
 		}
 		saURL := permcheck.GCPIAM + "projects/-/serviceAccounts/" + url.PathEscape(h.appSA)
 		if err := h.rest.Do(ctx, http.MethodGet, saURL, nil, &sa); err != nil {
-			return fmt.Errorf("reading the estate's service account as the operator: %w", err)
+			return preparation("reading the estate's service account as the operator", err)
 		}
 		body, _ := json.Marshal(map[string]any{"serviceAccount": map[string]string{"description": sa.Description}, "updateMask": "description"})
 		_, err := h.call(ctx, id, http.MethodPatch, saURL, bytes.NewReader(body), map[string]string{"Content-Type": "application/json"})
@@ -903,11 +922,11 @@ func (h *GCPHost) list(ctx context.Context, id Identity, bucket, prefix string) 
 func (h *GCPHost) overwrite(ctx context.Context, id Identity, bucket, name string) error {
 	m, err := h.meta(ctx, bucket, name)
 	if err != nil {
-		return fmt.Errorf("reading %s as the operator: %w", name, err)
+		return preparation("reading the metadata of "+name+" as the operator", err)
 	}
 	data, err := h.operatorRead(ctx, bucket, name)
 	if err != nil {
-		return fmt.Errorf("reading %s as the operator: %w", name, err)
+		return preparation("reading "+name+" as the operator", err)
 	}
 	_, err = h.call(ctx, id, http.MethodPost, uploadURL(bucket, name, m.Generation), bytes.NewReader(data), map[string]string{"Content-Type": "application/octet-stream"})
 	if gcpStatus(err, http.StatusPreconditionFailed) {
@@ -959,7 +978,7 @@ func (h *GCPHost) tryHMAC(ctx context.Context) error {
 	}
 	keys := permcheck.GCPStorage + "projects/" + h.cfg.Project + "/hmacKeys"
 	if err := h.rest.Do(ctx, http.MethodPost, keys+"?serviceAccountEmail="+url.QueryEscape(h.operator), nil, &created); err != nil {
-		return fmt.Errorf("creating an HMAC key for the operator: %w", err)
+		return preparation("creating an HMAC key for the operator", err)
 	}
 	defer func() {
 		ctx := context.WithoutCancel(ctx)

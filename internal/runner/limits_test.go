@@ -9,6 +9,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/klauspost/compress/zstd"
@@ -130,6 +131,12 @@ func TestPlanWithOverlongEventLineFails(t *testing.T) {
 // the test itself never holds the archive.
 func dirArchive(t *testing.T, n int) io.Reader {
 	t.Helper()
+	return streamedDirs(t, n, func(i int) string { return fmt.Sprintf("d%07d/", i) })
+}
+
+// streamedDirs is dirArchive with each entry's name from name.
+func streamedDirs(t *testing.T, n int, name func(i int) string) io.Reader {
+	t.Helper()
 	pr, pw := io.Pipe()
 	// Unblocks the writer once the reader has given up.
 	t.Cleanup(func() { _ = pr.Close() })
@@ -141,7 +148,7 @@ func dirArchive(t *testing.T, n int) io.Reader {
 		}
 		tw := tar.NewWriter(zw)
 		for i := range n {
-			if err := tw.WriteHeader(&tar.Header{Name: fmt.Sprintf("d%07d/", i), Mode: 0o755, Typeflag: tar.TypeDir}); err != nil {
+			if err := tw.WriteHeader(&tar.Header{Name: name(i), Mode: 0o755, Typeflag: tar.TypeDir}); err != nil {
 				pw.CloseWithError(err)
 				return
 			}
@@ -191,5 +198,37 @@ func TestBundleEntriesCountFilesAndDirectories(t *testing.T) {
 	root := rawBundle(t, append([]tar.Header{{Name: "./", Mode: 0o755, Typeflag: tar.TypeDir}}, hdrs...), []string{"", "", "x", ""})
 	if err := extractBundle(bytes.NewReader(root), t.TempDir(), BundleLimits{MaxFileBytes: 10, MaxTotalBytes: 10, MaxFiles: 3}); err != nil {
 		t.Fatalf("root entry counted: %v", err)
+	}
+}
+
+// The archive's own root entry is skipped once. A repeated one is counted
+// against the entry limit like any other entry and refused, so an archive of
+// root entries alone is not read to its end: here the reader stops long before
+// the million entries the archive would stream.
+func TestRepeatedBundleRootEntriesAreCountedAndRefused(t *testing.T) {
+	lim := BundleLimits{MaxFileBytes: 1 << 10, MaxTotalBytes: 1 << 20, MaxFiles: 100}
+	for _, root := range []string{"./", "."} {
+		var read atomic.Int64
+		r := streamedDirs(t, 1_000_000, func(int) string { read.Add(1); return root })
+		err := extractBundle(r, t.TempDir(), lim)
+		var be *bundleError
+		if !errors.As(err, &be) || !strings.Contains(be.msg, "root directory more than once") {
+			t.Fatalf("%q: err = %v, want the repeated root refused", root, err)
+		}
+		if n := read.Load(); n > 10_000 {
+			t.Errorf("%q: %d root entries were produced before the bundle was refused", root, n)
+		}
+	}
+	// Counted: with the limit already used up, the repeat is over the limit.
+	hdrs := []tar.Header{
+		{Name: "./", Mode: 0o755, Typeflag: tar.TypeDir},
+		{Name: "main.tf", Mode: 0o644, Size: 1, Typeflag: tar.TypeReg},
+		{Name: "./", Mode: 0o755, Typeflag: tar.TypeDir},
+	}
+	err := extractBundle(bytes.NewReader(rawBundle(t, hdrs, []string{"", "x", ""})), t.TempDir(),
+		BundleLimits{MaxFileBytes: 10, MaxTotalBytes: 10, MaxFiles: 1})
+	var be *bundleError
+	if !errors.As(err, &be) || !strings.Contains(be.msg, "more than 1 entries") {
+		t.Fatalf("err = %v, want the repeated root counted against the entry limit", err)
 	}
 }

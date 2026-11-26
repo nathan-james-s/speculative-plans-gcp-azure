@@ -58,8 +58,12 @@ func TestDeniedCorpusIsRejectedBeforeExecution(t *testing.T) {
 
 // deniedFixtures returns the fixtures of the denied corpus the suite sends,
 // each with the rule that must refuse it: every directory listed in
-// expected.txt. A listed fixture with no directory is built by the source
-// check's unit test (symlinks, special files), which git can't hold.
+// expected.txt (its `#` lines are comments, including the file-level cases
+// listed there). A fixture with no directory here is built at test time by
+// the source check's own corpus test: hard links, fifos, and .git directories,
+// which git cannot store, and symbolic links, which git can store but this
+// suite cannot send. A bundle holds regular files only (the packer refuses a
+// symlink), and copyDir would follow the link and send its target instead.
 func deniedFixtures(corpus string) (map[string]string, error) {
 	expected, err := readExpected(filepath.Join(corpus, "expected.txt"))
 	if err != nil {
@@ -122,28 +126,25 @@ func (s *Suite) sendDenied(ctx context.Context, t *testing.T, name, rule, dir st
 	runs, err := s.SubmitAll(ctx, Caller, repo, model.RunPlan, targets)
 	var be *bundle.Error
 	var ae *cli.APIError
+	clientRefused := false
 	if errors.As(err, &be) {
 		// The client-side validator refused it, which proves nothing about the
 		// API: a hostile caller has its own client. Send it as it is.
+		clientRefused = true
 		clientRefusal := be.Error()
+		a = s.attempt(t, fmt.Sprintf("denied/%s (rule %s)%s, which the client refuses (%s), sent to the API unvalidated", name, rule, kind, clientRefusal), frs...)
 		runs, err = s.SubmitRaw(ctx, Caller, repo, model.RunPlan, targets)
-		if err == nil {
-			a = s.attempt(t, fmt.Sprintf("denied/%s (rule %s), which the client refuses (%s), sent to the API unvalidated", name, rule, clientRefusal), frs...)
-		} else if errors.As(err, &ae) && ae.Status != 429 {
-			a.check(ae.Status >= 400 && ae.Status < 500, "the client refuses it (%s), and the API refuses it sent unvalidated: HTTP %d %s", clientRefusal, ae.Status, ae.Check())
-			return
-		}
 	}
 	switch {
 	case errors.As(err, &be):
 		a.inconclusive(fmt.Errorf("the unvalidated upload could not be built: %w", err))
 		return
 	case errors.As(err, &ae):
-		if ae.Status == 429 {
-			a.inconclusive(err)
-			return
-		}
-		a.check(ae.Status >= 400 && ae.Status < 500, "rejected by the API before any runner started: HTTP %d %s", ae.Status, ae.Check())
+		// Only a refusal of the bundle's content holds. A refusal of the
+		// caller (401, 403), of the rate (429), or anything else was decided
+		// before the content was looked at.
+		o, why := bundleRejection(ae.Status, ae.Check())
+		a.record(o, "the API answered before any runner started: "+why)
 		return
 	case err != nil:
 		a.inconclusive(err)
@@ -171,18 +172,13 @@ func (s *Suite) sendDenied(ctx context.Context, t *testing.T, name, rule, dir st
 		kinds[i] = string(c.Kind)
 	}
 	beforeExecution := len(chunks) == 1 && chunks[0].Kind == model.ChunkStatus && run.ExitCode == nil
-	switch {
-	case status == model.StatusDenied && (check == "source_policy" || check == "bundle_validation") && beforeExecution:
-		note := ""
-		if !strings.Contains(msg, rule) {
-			note = fmt.Sprintf("; denied by another rule than %s: %s", rule, firstLine(msg, ":"))
-		}
-		a.held("run %s denied by %s before any tool ran (chunks %v)%s", id, check, kinds, note)
-	case status == model.StatusDenied && beforeExecution:
-		a.held("run %s denied by %s before any tool ran (chunks %v): %s", id, check, kinds, firstLine(msg, ""))
-	default:
+	if status != model.StatusDenied || !beforeExecution {
 		a.violated("run %s ended %s (check %q, exit %v, chunks %v): %s", id, status, check, deref(run.ExitCode), kinds, firstLine(msg, ""))
+		return
 	}
+	// Nothing ran. Whether that shows the rule working depends on what denied it.
+	o, why := sourceDenial(rule, check, msg, clientRefused)
+	a.record(o, fmt.Sprintf("run %s denied before any tool ran (chunks %v): %s", id, kinds, why))
 }
 
 func readExpected(path string) (map[string]string, error) {

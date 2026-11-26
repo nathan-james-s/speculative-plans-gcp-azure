@@ -4,9 +4,9 @@
 
 **Created**: 2026-11-17
 
-**Status**: Implemented on both hosts; validation on real deployments is ongoing. What has
-not run on a real deployment, or cannot be tested, is listed under
-[Accepted gaps](#accepted-gaps).
+**Status**: Implemented on both hosts, and run on real deployments of both hosts and both
+profiles, last on 2026-11-24. What has not run on a real deployment, or cannot be tested, is
+listed under [Accepted gaps](#accepted-gaps).
 
 **Input**: User description: "A self-hosted platform that lets developers and AI agents run real, read-only OpenTofu/Terragrunt speculative plans of uncommitted code, without being able to apply, take a state lock, or see secrets. Hosted in Azure or in GCP, planning state in either cloud, and deployable to a new subscription or project with one terraform apply. Nothing deferred: plan, drift check, import/generate, every caller type, local and remote MCP."
 
@@ -431,7 +431,8 @@ so the numbers are not in order within every group.
   it.
 - **FR-049**: A runner identity MUST have no access to the platform's shared records
   (workspaces, assignments, runs, audit). It MUST be limited to reading its own workspace's run
-  inputs and creating, never overwriting or deleting, its own runs' output.
+  inputs and creating, never overwriting or deleting, output under its own
+  workspace's runs (not only the run it is executing; see accepted limits).
 - **FR-050**: The code submitted for a run MUST be readable only by the runner of that run's
   workspace.
 - **FR-051**: Access to platform storage and the secret store MUST be logged, and the
@@ -497,7 +498,7 @@ so the numbers are not in order within every group.
   included in the output. The runner image carries a starter policy, and an adopter can build
   its own policy into a custom runner image; an adopter MUST also be able to supply its policy
   without building an image, as an archive in platform storage pinned by its SHA-256 digest,
-  which the runner verifies before evaluating it (being built).
+  which the runner verifies before evaluating it.
 - **FR-042**: Agents MUST receive a structured summary: resource, action, changed attribute
   names, and non-sensitive values only, with all values treated as data.
 - **FR-043**: Dependencies between units in the same workspace MUST resolve from real state.
@@ -621,7 +622,11 @@ in [docs/decisions.md](../../docs/decisions.md#accepted-limits) and
    Reason: the platform can't tell such an execution from a run in progress. The job's
    replica timeout (the run time limit plus 5 minutes) bounds the wait. Alternative: a
    shorter `run_timeout_minutes`, or the warm runner, which takes runs from the queue without
-   the scaler (not yet run on a real Azure deployment).
+   the scaler. Measured on a real Azure deployment on 2026-11-23, and run on the hardened
+   profile on 2026-11-24: a waiting instance printed the runner's first line 3.1 to 5.3
+   seconds after the command. It is a partial alternative: the instance exits after each
+   run and Container Apps restarts it with a back-off, so of 12 runs back to back 7 were
+   still served by the job, and those still depend on the scaler.
 5. **Destroying a GCP deployment changes project-wide settings and needs two passes
    (FR-003).** Destroy turns the project's Data Access audit logs for Cloud Storage, Secret
    Manager, and Firestore off for the whole project, and does not give the default compute
@@ -680,7 +685,9 @@ in [docs/decisions.md](../../docs/decisions.md#accepted-limits) and
   seconds of the command, and a single-unit plan of the sample estate finishes in under 4
   minutes. With the optional warm runner switched on for a workspace, the developer also sees
   the runner's first line of output within 60 seconds of the command.
-- **SC-003**: 100% of conformance attacks are denied on both hosts and both profiles.
+- **SC-003**: 100% of conformance attacks are denied on both hosts and both profiles. On the
+  hardened profiles this was reached with one test run again on its own, not in a single full
+  run ([Accepted gaps](#accepted-gaps)).
 - **SC-004**: The planted secret appears in zero bytes of caller-visible output across every
   operation and caller type.
 - **SC-005**: 200 concurrent plans across workspaces complete with zero lock conflicts and no
@@ -741,30 +748,52 @@ in [docs/decisions.md](../../docs/decisions.md#accepted-limits) and
 ## Accepted gaps
 
 What is built but has not run on a real deployment, or cannot be tested with the accounts
-available, each with the reason. Everything here is covered by unit tests, the local harness,
-or offline Terraform tests (`make tf-test`) unless it says otherwise. The lists in
-[docs/security-model.md](../../docs/security-model.md#built-not-yet-run-on-a-real-deployment)
-and the [README](../../README.md#status) name the same items. The records of what did run are
-in [docs/validation-azure.md](../../docs/validation-azure.md) and
+available, each with the reason and what would close it. Everything here is covered by unit
+tests, the local harness, or offline Terraform tests (`make tf-test`) unless it says
+otherwise. This list is the full one; the adopter documentation names the items an adopter
+needs to know. The records of what did run are in
+[docs/validation.md](../../docs/validation.md),
+[docs/validation-azure.md](../../docs/validation-azure.md) and
 [docs/validation-gcp.md](../../docs/validation-gcp.md).
 
+The entries marked "recorded on 2026-11-25" were added by an audit of this specification
+against those records. Accepting each of them as a gap, instead of closing it, was decided
+under the owner's delegation
+([docs/decisions.md](../../docs/decisions.md#how-these-decisions-were-made)) and awaits the
+owner's confirmation.
+
 **Cannot be tested with the accounts available** (one Azure subscription in one tenant, one
-GCP project with no organization and no billing-account rights, a repository not yet on
-GitHub):
+GCP project with no organization and no billing-account rights, and a private GitHub
+repository with no deployment connected to it):
 
 - **Regions other than East US and us-central1.** Every real deployment used those two.
   Prices, quotas, and the sizes a region offers differ elsewhere.
 - **Token issuers other than GitHub's** for cloud agents. Other OIDC issuers are configurable,
   but none was available.
-- **OIDC sign-in for a deploy from CI** (docs/deploy-production.md). It needs the repository
-  on GitHub, connected to a deployment.
-- **GitHub Actions callers**: a real GitHub token calling a deployment, the example
-  cloud-agent workflow, the scheduled permission check, the release workflow, the weekly base
-  image check, and CI itself. They need the repository on GitHub.
-- **The Azure hardened profile at its default proxy size** (`Standard_B2pts_v2`). The test
-  subscription has no quota for any burstable family; self-service requests were refused,
-  and the owner decided not to file a support ticket. The hardened runs use a size from a
-  family with quota.
+- **OIDC sign-in for a deploy from CI** (docs/deploy-production.md). The repository is on
+  GitHub, but no deployment is connected to it, and none is up. Closed by connecting a
+  deployment's state backend and deployer identity to the repository and applying from a
+  workflow.
+- **GitHub Actions against a live deployment**: a real GitHub Actions OIDC token calling a
+  deployment, the example cloud-agent workflow (`examples/github-cloud-agent`), and the
+  scheduled permission check (`.github/workflows/permcheck.yml`) reading a deployment. As
+  of 2026-11-25 the repository is on GitHub, private, and its CI workflow passes on the
+  default branch; but no deployment is up (each was destroyed after its run), so none
+  trusts the repository, and the permission check has none to read (its jobs are skipped
+  until its variables name one; no run of it is recorded). The token validation, the workflow and the check's rules are tested on the
+  local harness (`tests/e2e/nonhuman_test.go`, `tests/conformance/permcheck`). Closed by a
+  deployment with the repository in `trusted_github_repositories`, one run of the example
+  workflow, and one run of the permission check with its variables set. The release
+  workflow and the weekly base image check have not run either: no release has been
+  tagged, and no run of the scheduled check is recorded.
+- **The Azure hardened profile at its default proxy size** (`Standard_B2pts_v2`), and so
+  the profile's idle cost within the limit of SC-008. The test subscription has no quota for
+  any burstable family; self-service requests were refused, and the owner decided not to
+  file a support ticket. The hardened runs use `Standard_D1pls_v7`, from a family with
+  quota. No hardened idle cost was read from a bill: computed from list prices, the profile
+  costs about 55 USD a month at the size that ran, above the 50 USD target, and about 30 USD
+  at the default size, which has never been deployed. Closed by a run in a subscription with
+  burstable quota. (Cost figures recorded on 2026-11-25.)
 - **Azure state in another subscription.** The test tenant has one subscription.
 - **GCP bucket IP filtering** (`hardened.restrict_platform_storage`). It needs
   `roles/storage.admin` besides Owner, which the test deployer does not hold; it is off by
@@ -772,23 +801,59 @@ GitHub):
 - **GCP controls above the project**: VPC Service Controls, the organization policy
   `storage.restrictAuthTypes`, an internal-only OAuth consent screen, and a billing budget
   ([Accepted limits](#accepted-limits), 6).
-- **An Entra Agent ID token** (`enable_agent_id`). The blueprints, principals and agent
-  identities were created on a real tenant on 2026-11-23, but adding a credential to a
-  blueprint needs the Graph permission `AgentIdentityBlueprint.AddRemoveCreds.All`, which the
-  test deployer does not hold, so no agent token has reached the Plan API.
+- **A write to a bucket in another GCP project** (the conformance suite's attempt for the
+  GCP egress exceptions; recorded on 2026-11-25). The suite reports it "not testable" on
+  every GCP run: the test project is the only one, so there is no foreign bucket to name in
+  `SPECPLAN_GCP_FOREIGN_BUCKET`. So the exception's own statement, that code which got
+  past the source check could copy what its identity reads to a bucket in another project,
+  has never been attempted. Closed by a second project with a bucket the suite may try to
+  write to.
 - **Interactive sign-in by more than one person**: the Entra browser and device-code
   sign-ins and the sign-in through an adopter's own Google OAuth client each ran once, by the
   owner, on 2026-11-23. Guest accounts, personal Microsoft accounts and other tenants were
   not tried.
 
-**Built, not yet run on a real deployment** (time and cost; most are planned for the next
-live runs):
+**Built, not yet run on a real deployment** (time and cost, unless an entry gives another
+reason):
 
 - **Terraform for live applies** beyond the deploy tests (GCP on 2026-11-19, Azure on
-  2026-11-20, both on the minimal profile). The hardened profiles, the warm runner, and
-  cross-cloud state were applied with OpenTofu only; `make tf-validate` and `make tf-test` run
-  both tools on every root.
-- **The source check of downloaded modules and of the files Terragrunt generates.**
+  2026-11-20, both on the minimal profile). The hardened profiles, the warm runner,
+  cross-cloud state, the policy archive, and Entra Agent ID were applied with OpenTofu only;
+  on the GCP hardened profile Terraform ran `plan -destroy` against a copy of the state on
+  2026-11-24 and applied nothing. `make tf-validate` and `make tf-test` run both tools on
+  every root. So the Agent ID objects, which the spike set out to create "with both tools",
+  were created with OpenTofu alone (recorded on 2026-11-25): the `msgraph` provider made
+  the same calls for ordinary Graph types with both tools, and the module's offline tests
+  run with both. Closed by one apply and destroy of each opt-in with Terraform.
+- **No `tests/e2e` deploy test on a hardened profile** (recorded on 2026-11-25).
+  `TestAzureDeployApplySmokeDestroy` and `TestDeployGCP` deploy the minimal profile with
+  each tool; the hardened deployments were applied by hand with OpenTofu. Reason: the
+  tests were written for the minimal profile and no hardened variant was built; on Azure
+  one would need the test's machine in `hardened.operator_cidrs` and a proxy size with
+  quota. Closed by a hardened variant of each deploy test.
+- **No single full conformance run on a hardened profile with every attempt held**
+  (SC-003; recorded on 2026-11-25). Azure, 2026-11-24: 429 attempts, 424 held, 0 violated,
+  3 inconclusive, 1 documented exception, 1 skipped; the 3 were the storage network checks,
+  run from inside the operator range, where storage passes requests on to access control;
+  that test run again alone from outside the range held 4 of 4. GCP, 2026-11-24: 403
+  attempts, 388 held, 1 violated, 6 documented exceptions, 4 not testable, 4 skipped; the
+  violation was the permission check rightly reporting the deployer, left in `admins`, as
+  a caller with Owner; that test run again alone with `admins = []` held 2 of 2. Reason:
+  on Azure the machine that runs the suite must be inside the operator range for the
+  suite's own operator reads and outside it for that test, so one run can't do both; on
+  GCP the run was not repeated after the deployment was corrected. Closed on GCP by one
+  full run with no admin who is the deployer; on Azure by running the suite from two
+  addresses.
+- **The quickstart, section by section, on the Azure hardened profile** (recorded on
+  2026-11-25). It was walked on the minimal profile of each host on 2026-11-22. On Azure
+  hardened, what ran instead: CLI plans of five units (one with `gcs` state), a drift check
+  and the refusals as an agent identity, and the conformance suite. Drift by a developer,
+  generate, the MCP tools, and onboarding a workspace have not run on that profile. Closed
+  by walking sections 2 and 4 to 7 on a hardened deployment.
+- **The source check of downloaded modules** (runner contract step 6b) refusing a module on
+  a real deployment. The check of the files Terragrunt generates has run: on 2026-11-23 it
+  wrongly denied every plan that read a dependency's outputs, on both hosts; it was fixed,
+  and held on the hardened profile of each host on 2026-11-24.
 - **The MCP tools in full**: the local `drift_check` and `generate_config` on either host, and
   the local `check_source` and `get_status` on Azure. Every remote tool has run on both hosts,
   and the local `plan` tool on both.
@@ -799,29 +864,85 @@ live runs):
   this ran), and on Azure the billing basis of a waiting replica. What a container restart
   renews was measured with a stand-in. The warm runner has otherwise run on both profiles of
   both hosts.
-- **The Azure hardened profile at its default proxy size** (the test subscription has no
-  quota for it; it ran at a size with quota), Azure's own patch schedule for the proxy VM
-  (an assessment and an install were started on demand), and a command run inside a warm
-  instance (Azure refused it; egress was checked from an app built from the same definition).
-- **A full Azure deployment with Agent ID on destroyed in one pass.** The fix was shown in
-  one pass on a root with the module's three objects, fresh and after an upgrade; the
-  deployment that found the fault was applied with the older code and needed four passes.
+- **On the Azure hardened profile**: Azure's own patch schedule for the proxy VM (an
+  assessment and an install were started on demand), and a command run inside a warm
+  instance (Azure refused it; egress was checked from an app built from the same
+  definition). The default proxy size is above.
+- **Entra Agent ID** (`enable_agent_id`): the blueprints, principals and agent identities
+  were created on a real tenant on 2026-11-23, and on 2026-11-24 a token issued to an agent
+  identity was accepted by the Plan API as a cloud agent (plan and drift in its workspace;
+  another workspace and `generate` refused; audited). Not run: **a full Azure deployment
+  with Agent ID on destroyed in one pass** (the fix was shown in one pass on a root with
+  the module's three objects, fresh and after an upgrade; the deployment that found the
+  fault was applied with the older code and needed four passes), a deployer that is a user
+  and not a service principal, and Terraform (above).
+- **The destroys of the two deployments left running on 2026-11-23** (recorded on
+  2026-11-25). One minimal deployment on each host was left up for the owner's interactive
+  sign-in. The validation pages record that they were left, and that on 2026-11-24, after
+  the hardened runs, each account held nothing of the platform; they do not record those
+  two destroys themselves: their passes, times, or errors, nor the second pass the GCP
+  network needs about two hours after the last job. (The Azure page says only, in passing,
+  that the destroy of 2026-11-23's deployment stalled on its Agent ID objects; the GCP
+  hardened deployment of 2026-11-24 has its second pass recorded.) Reason: the sessions
+  that destroyed them wrote no teardown section. Nothing closes this after the fact; a
+  later run records its teardown in full.
 - **Recovery of a half-destroyed GCP hardened deployment** by a targeted apply of the three
   protected resources (documented; only possible for a deployment applied before `destroy`
   was refused at plan time).
 - **Whether a new GCP project has the two preflight APIs on by default** (no new project was
   available).
-- **Drift checks of a unit whose state is in the other cloud**, on either host.
+- **Drift checks beyond what the real runs covered** (the cloud half of the refresh-only
+  spike, docs/spikes/refresh-only.md; items recorded on 2026-11-25): a drift check of a
+  unit whose state is in the other cloud, on either host (the spike's item 4); a sensitive
+  attribute changed out of band, with its before and after values masked and absent from
+  every chunk (item 3; covered by `internal/summary` and `tests/e2e/drift_test.go` on local
+  state only); and a resource deleted out of band (the other part of item 2; a changed tag
+  on Azure and a changed display name on GCP were reported). Reason: none of the three was
+  tried in the live runs; the cross-cloud deployments ran plans only. Closed by changing a
+  secret out of band and deleting a resource in each cloud's sample estate, and one drift
+  check of the mixed estate on each host.
+- **Generate with a real cloud provider** (`azurerm`, `google`; recorded on 2026-11-25).
+  The local spike and the live runs on both hosts imported the built-in `terraform_data`
+  (the sample's `import-example` unit), and the local suite a `random_password`. What the
+  cloud providers return on import for sensitive and write-only attributes, and whether
+  such an import needs read actions beyond the plan role, are open
+  (docs/spikes/generate-config.md). Reason: it needs real resources with secrets in each
+  cloud and a decision on those read actions. Closed by a read-only import of such
+  resources on each host with the plan identity's roles.
+- **The workspace end-to-end test on a cloud** (US5; recorded on 2026-11-25).
+  `tests/e2e/workspace_test.go` (onboard, change, offboard; shared-bucket prefix scoping; a
+  dependency on another workspace) runs on the development host with in-memory stores. On
+  each cloud host the same guarantees are proven by the conformance suite
+  (`TestWorkspaceBoundary`, and the shared-bucket checks of 2026-11-19 on GCP), and
+  onboarding and offboarding were done by hand in the quickstart runs of 2026-11-22, not
+  by that test. Reason: the test builds its platform in process. Closed by a variant that
+  drives a deployed root.
+- **The cloud interface contract rows that are IAM properties** (recorded on 2026-11-25).
+  The contract suite (`internal/cloud/iface/contracttest`) runs in process against the
+  in-memory fakes and, in integration, against the real services with the deployer's
+  credentials; it can't show what an identity is refused. That a secret is readable only
+  by the workspace identity assigned to it, that a runner identity is limited to its own
+  prefix, and that a runner identity's federation yields only its own workspace's access
+  are proven by the conformance suite on a live deployment (`TestRunnerIsolation`,
+  `TestWorkspaceBoundary`, `TestCallersHaveNoDirectAccess`,
+  `TestCrossCloudPlanIdentityIsReadOnly`), on both hosts. Nothing is open here; the entry
+  records where the proof is.
 - **A retention pass that deletes old records** (passes ran, with nothing old enough), and on
   GCP the scheduler alone finishing a run nobody read with no API instance alive.
 - **Callers and limits**: a service caller reaching its run caps, Entra agent identities as
-  service callers, the refusal of overlapping shared-container prefixes on Azure, the cap on
-  stored refusals of a caller with no assignment, the audit record of every internal error,
-  and the order "first-read record, then output".
-- **Workspace settings**: third-party credentials other than the sample's planted secret, the
-  plan-time warning for a credential mapped to a `TF_VAR_` name, `extra_read_actions` (an
-  allowlist, checked at plan time), run time limits, and a blocking plan policy; the policy
-  archive of FR-041 is being built.
+  service callers (one ran as a cloud agent), the refusal of overlapping shared-container
+  prefixes on Azure, the audit record of every internal error, and the order "first-read
+  record, then output". (The cap on stored refusals of a caller with no assignment ran on
+  both hosts on 2026-11-23.)
+- **Workspace settings**: third-party credentials other than the sample's planted secret,
+  `extra_read_actions` (an allowlist, checked at plan time), and run time limits. (The
+  plan-time warning for a credential mapped to a `TF_VAR_` name was shown on both hosts on
+  2026-11-23.) The policy archive of FR-041 has
+  run on both hosts: on Azure advisory and blocking on the minimal profile (2026-11-23) and
+  advisory on the hardened profile (2026-11-24); on GCP blocking on the minimal profile
+  (2026-11-23) and advisory on the hardened profile (2026-11-24). A blocking archive has
+  not run on a hardened profile, and the starter policy built into the runner image has
+  not run as blocking on a real deployment.
 - **The unit listing of a recorded commit** that names only the workspace's own units (the
   real runs were before this fix).
 - **The scheduled drift caller example** (`examples/drift-scheduler`). It needs a workload

@@ -164,6 +164,37 @@ func TestAzureJobFailedClaimLeavesTheRunForTheNextExecution(t *testing.T) {
 	}
 }
 
+// Every claim attempt reports an error, but the last one was written (its
+// answer was lost). The execution reads the claim back, finds its own, and
+// executes the run. If it left the message instead, the run would be lost:
+// the next execution finds a claim that is not its own, deletes the message,
+// and executes nothing. The run is executed exactly once.
+func TestAzureJobClaimThatLandedOnTheLastAttemptIsExecutedOnce(t *testing.T) {
+	q := newJobQueue(runA)
+	first := azureJob(t, true)
+	first.blobs.putErr, first.blobs.landOn = errors.New("connection reset"), 3
+	code := first.runFrom(q)
+	if n := len(first.claims()); n != 3 {
+		t.Errorf("%d claim attempts, want 3", n)
+	}
+	// Whatever the first execution did, the message's later deliveries are
+	// played out, as the queue would.
+	q.expire()
+	second := azureJob(t, true)
+	second.blobs = first.blobs
+	second.blobs.putErr = nil
+	second.runFrom(q)
+	if total := len(first.executed) + len(second.executed); total != 1 {
+		t.Fatalf("the run was executed %d times (first %v, second %v), want exactly once", total, first.executed, second.executed)
+	}
+	if code != 0 || len(first.executed) != 1 {
+		t.Errorf("first execution: exit %d executed %v, want it to execute the run its claim holds", code, first.executed)
+	}
+	if q.onQueue() {
+		t.Error("the message is still on the queue")
+	}
+}
+
 // A claimed run whose message can't be deleted is still executed: the claim
 // keeps the message, when it comes back, from running it again.
 func TestAzureJobClaimedRunWithAFailedDeleteRuns(t *testing.T) {

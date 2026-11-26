@@ -45,6 +45,7 @@ separate sessions.
 - [x] T006 (W0) Define domain types from data-model.md in `internal/model/` (Workspace, StateLocation, TrustedIssuer, Assignment, Bundle, Run with the status transitions, OutputChunk, StructuredSummary, AuditRecord, ApprovedCatalog) with validation: workspace name "lowercase letters, digits, hyphens; 3–40 chars"; state locations may not overlap; `generate` rejected for `cloud_agent` and `service`
 - [x] T007 (W0) Define the five interfaces and shared errors in `internal/cloud/iface/iface.go` per contracts/cloud-interfaces.md
 - [x] T008 (W0) Write the shared contract test suite in `internal/cloud/iface/contracttest/` covering every row of "Behaviour every implementation must meet"
+  - Audit 2026-11-25: the suite did not cover every row. Added: a conditional delete under concurrency, a delete racing an update, and a scan while the kind changes. The rows that are access-control properties (secret names per identity, the runner's prefix, federation) cannot run in process; the package comment now maps each to the conformance test that proves it, and spec.md "Accepted gaps" says so. Not yet run against the real Azure and GCP stores.
 - [x] T009 [P] (W0) Implement in-memory fakes in `internal/cloud/memory/` and make them pass the contract suite
 - [x] T010 [P] (W0) Generate Go server and client types from `contracts/plan-api.openapi.yaml` into `internal/api/gen/` with a `make generate` target
 - [x] T011 [P] (W0) Implement config loading for the API and runner in `internal/config/` (host kind, store endpoints, catalog, limits; environment only, no secrets)
@@ -68,6 +69,7 @@ Ordered before US1 because the deploy needs these binaries and images to exist.
 ### Tests for User Story 2
 
 - [x] T014 [P] [US2] (W1) Build the source-check corpus in `tests/sourcecheck-corpus/{allowed,denied}/` with one fixture per item in research.md R2, including `.tf.json`, `.tofu` shadowing, override files, `dynamic` blocks, heredocs, and `try()` wrapping
+  - Audit 2026-11-25: symlinks (R2) have no stored fixture because a bundle cannot carry one (the packer refuses them); the ten cases are built at test time and are now listed in `expected.txt`, and a test fails if one is unlisted. The corpus is now 241 denied and 9 allowed fixtures.
 - [x] T015 [P] [US2] (W2) Redaction tests in `internal/redact/redact_test.go`: planted secret plain, base64, hex, URL-encoded; masked values from plan data; a bundle-supplied `.gitleaks.toml` has no effect
 - [x] T016 [P] [US2] (W3) API contract tests in `internal/api/contract_test.go` against the OpenAPI document: every path, every `check` value, visibility of runs limited to requester and admins
 - [x] T017 [P] [US2] (W2) Runner gate-order test in `internal/runner/gates_test.go`: no tool process starts before the source check passes; each gate failure maps to the status and `check` in contracts/runner.md
@@ -76,8 +78,10 @@ Ordered before US1 because the deploy needs these binaries and images to exist.
 
 - [x] T018 [US2] (W1) Implement the HCL AST walker and allowlist engine in `internal/sourcecheck/` (native and JSON syntax; fail closed on parse errors and unknown file types; findings with file, line, rule, message)
 - [x] T019 [US2] (W1) Implement the Terragrunt and OpenTofu rule sets and file-level rules in `internal/sourcecheck/rules/`, driven by ApprovedCatalog; make the corpus pass
+  - Audit 2026-11-25: a bypass was found and closed. `find_in_parent_folders(name, fallback)` returned the fallback when nothing in the bundle matched, but Terragrunt goes on searching above the bundle, so a unit could read a file of the runner. A miss is now refused; a directory match and an ambiguous default name are too. Tests compare 24 calls with real `terragrunt render`. Also refused now: `data "local_command"`. Both are recorded in `docs/decisions.md`.
 - [x] T020 [US2] (W1) Implement state-location extraction in `internal/locate/` for `remote_state`, `generate` backend text, and plain backend blocks; reject non-literal backend attributes; scan render stderr for errors (research.md R3, R4)
 - [x] T021 [P] [US2] (W3) Implement trusted-issuer token validation and principal mapping in `internal/auth/` (JWKS caching, issuer, audience, expiry; kinds `entra`, `google`, `github`)
+  - Audit 2026-11-25: the HS256 test reused an RS256 signature and proved nothing. Added real algorithm-confusion tokens (HMAC keyed with the published key, six encodings) and bad-token cases for every issuer kind, `google` included.
 - [x] T022 [P] [US2] (W3) Implement authorization in `internal/authz/`: principal × workspace × operation × caller type, per-caller rate limits, quotas and concurrency caps backed by RecordStore
 - [x] T023 [P] [US2] (W3) Implement bundle packing, manifest, and server-side validation in `internal/bundle/` (reject symlinks, special files, executable bits, path escapes, binaries, files over 1 MB, total cap, compression-ratio bombs; content-addressed storage)
 - [x] T024 [US2] (W3) Implement run creation in `internal/api/runs.go`: dedupe by `dedupe_key`, split by workspace into a group, write Run and AuditRecord, call Dispatcher; audit rejected requests too Also write `request.json` (RunRequest) and the run's own bundle copy under `ws/<workspace>/runs/<id>/`, and emit every audit record as a structured log line as well as to the record store (FR-021, FR-050).
@@ -85,6 +89,7 @@ Ordered before US1 because the deploy needs these binaries and images to exist.
 - [x] T026 [US2] (W3) Implement `whoami`, `workspaces:resolve`, bundle endpoints, and `units` in `internal/api/`; wire the server in `cmd/planapi/main.go`
 - [x] T118 [US2] (W3) Request hardening in `internal/api/middleware.go`: authenticate before reading a body, cap body sizes per route, per-IP pre-authentication rate limit, never log tokens or bundle content (FR-055)
 - [x] T027 [US2] (W2) Implement environment lockdown in `internal/runner/lockdown.go` (fixed HOME, platform CLI config with mirror only, strip `TF_CLI_ARGS*`, `TF_PLUGIN_CACHE_DIR`, `TF_LOG*`, `TG_*`, non-root tool user)
+  - Audit 2026-11-25: conftest was started as root, not as the tool user. Fixed: it runs as the tool user with an unwritable home; the image build fails if that user cannot read the policy or can write it; the lockdown test no longer exempts it.
 - [x] T028 [US2] (W2) Implement the gate pipeline in `internal/runner/pipeline.go` per contracts/runner.md steps 1–12, using `sourcecheck`, `locate`, and the cloud interfaces Input is `request.json` and `bundle.tar.zst` from the run prefix; use `wire.RunnerHost` (no record store, no dispatcher); validate the run ID format and refuse a request for another workspace; report only through the final `status` chunk.
 - [x] T029 [US2] (W2) Implement tool execution in `internal/runner/exec.go`: single unit and `--all` invocations from research.md R10, `-lock=false -input=false`, run timeout, progress chunks from the machine-readable event stream with addresses and counts only
 - [x] T030 [US2] (W2) Implement the no-state path in `internal/runner/nostate.go`: `StateExists` check and working-copy rewrite to an in-run local backend (research.md R8)
@@ -94,7 +99,9 @@ Ordered before US1 because the deploy needs these binaries and images to exist.
 - [x] T034 [US2] (W2) Build the runner image in `images/runner/Dockerfile` with pinned tools and a provider mirror generated from `images/runner/providers.hcl`; wire `cmd/runner/main.go`
 - [x] T035 [P] [US2] (W3) Build the API image in `images/planapi/Dockerfile`
 - [x] T036 [US2] (W4) Implement CLI core in `cmd/iac/`: config, `login` (interface only; host flows land in US1), `whoami`, API client, exit codes from contracts/cli-mcp.md
+  - Audit 2026-11-25: exit code 130 was returned only while following a run. Every command now exits 130 when interrupted. The command files named `cmd/iac/*.go` in this and the following tasks are in `internal/cli/`; `cmd/iac` holds `main.go` (plan.md).
 - [x] T037 [US2] (W4) Implement `iac check` and `iac plan` in `cmd/iac/plan.go`: local source check, local resolution with the fallbacks in contracts/cli-mcp.md, bundle upload of unseen content, stream rendering, `--all`, `--fast`, `--workspace`, `--json`
+  - Audit 2026-11-25: added a test that `--fast` reaches the run request.
 - [x] T038 [P] [US2] (W4) Implement `iac attach`, `status`, `result`, `units` in `cmd/iac/`
 - [x] T039 [US2] (W8) Add a local sample unit with a planted secret under `examples/sample-estate/local/` and an end-to-end test in `tests/e2e/local_test.go` covering US2 scenarios 1–7 against the dev harness
 
@@ -121,7 +128,9 @@ estate.
 
 - [x] T044 [P] [US1] (W5) Implement `internal/cloud/azure/`: Dispatcher (Storage Queue), RecordStore (Table Storage), BlobStore, SecretStore (Key Vault), RunnerIdentity; pass the contract suite against real services in an integration test Runner-side construction must not create a record-store client.
 - [x] T045 [US1] (W5) Implement `modules/azure-platform/`: resource group, storage account (tables, containers, queues), Key Vault, Log Analytics, Container Apps environment, API app with its identity and least-privilege roles, Entra app registration (API plus CLI and agent public clients) Hardening (FR-052–FR-057): storage with shared-key access disabled, no public access, TLS 1.2 minimum, lifecycle rules for retention, diagnostic settings to Log Analytics with a daily cap; Key Vault in role-based mode with `key_vault_purge_protection`; app registration single-tenant with assignment required and no client secret; API `api_max_instances` and optional `api_allowed_cidrs`; images by digest; `tags` on every resource; optional subscription `budget`.
+  - Audit 2026-11-25: six settings had no test that failed when flipped (retention rule off, a log category dropped, the vault's log setting retargeted, a client secret added, the budget not created, an API role on the vault). Each now fails a test with both tools.
 - [x] T046 [US1] (W5) Implement `modules/azure-workspace/`: managed identity, event job on its own queue, Blob Data Reader on state (container or ABAC prefix), `Reader` plus custom plan-reader role with `extra_read_actions`, platform-storage roles from "What the runner's identity may do", registry and assignment records Runner blob access is an ABAC-conditioned custom role limited to `ws/<workspace>/`: read, and create-only under `out/`; no Table Storage role at all; Key Vault access granted per secret (FR-049, FR-050).
+  - Audit 2026-11-25: the settings were right but four breaks passed every offline test (a Table Storage role added, AND changed to OR in the condition, the negation dropped, the built-in contributor role swapped in). The tests now pin the runner's exact roles and the whole condition; each break fails with both tools.
 - [x] T047 [US1] (W5) Implement `deploy/azure/`: variables and outputs from contracts/deploy-variables.md, plan-time validation, `example.tfvars`
 - [x] T048 [P] [US1] (W8) Implement `modules/sample-estate-azure/` and `examples/sample-estate/azure/`: state container, a stand-in apply identity, Terragrunt and plain units, a unit with no state, a planted secret in state
 - [x] T049 [US1] (W4) Implement Azure sign-in in `cmd/iac/login_entra.go`: loopback PKCE and device code, token cache Device code only when the deployment sets `enable_device_code_login`.
@@ -130,7 +139,9 @@ estate.
 
 - [x] T050 [P] [US1] (W6) Implement `internal/cloud/gcp/`: Dispatcher (job execution with overrides), RecordStore (Firestore), BlobStore (Cloud Storage), SecretStore (Secret Manager), RunnerIdentity; pass the contract suite in an integration test Runner-side construction must not create a record-store client.
 - [x] T051 [US1] (W6) Implement `modules/gcp-platform/`: required APIs, Firestore, buckets, API service with its service account, VPC with Direct VPC egress and firewall rules for the minimal profile Hardening (FR-052–FR-056): buckets with uniform bucket-level access, public access prevention, lifecycle rules; Data Access audit logs for Cloud Storage and Secret Manager; a custom VPC (never the default network) with denied egress logged; log ingestion cap; `api_max_instances`; images by digest; labels on every resource.
+  - Audit 2026-11-25: wording corrected to what exists. There is no log ingestion cap: Cloud Logging has none a project can set, and the root refuses any `log_daily_cap_gb` but 1 (`docs/decisions.md`). Denied egress is visible in the subnets' VPC Flow Logs, since firewall rules logging does not support Direct VPC egress. Labels are on every resource that can carry one. The API identity's exact roles are now pinned by a test.
 - [x] T052 [US1] (W6) Implement `modules/gcp-workspace/`: service account, job, Object Viewer on the managed folder, read roles from research.md R27, platform-storage roles, registry and assignment records Runner bucket access is a managed folder at `ws/<workspace>/` with object read and create-only; no Firestore role at all; Secret Manager access granted per secret (FR-049, FR-050).
+  - Audit 2026-11-25: wording corrected: the read role is on the `ws/<workspace>/` managed folder; create is a bucket-level grant with a condition; a state location with an empty prefix gets Object Viewer on the bucket. The create condition now admits only `ws/<workspace>/runs/<one segment>/out/` (not yet applied on a real project: T197). "No Firestore role" had no offline test; the tests now pin every grant the module makes.
 - [x] T053 [US1] (W6) Implement `deploy/gcp/`: variables and outputs from contracts/deploy-variables.md including optional `oauth_client_id`, plan-time validation, `example.tfvars`
 - [x] T117 [P] [US1] (W5) Implement `image_mirror` in `modules/azure-platform/` (container registry in the adopter's subscription) and `modules/gcp-platform/` (Artifact Registry remote repository) (FR-054)
 - [x] T054 [P] [US1] (W8) Implement `modules/sample-estate-gcp/` and `examples/sample-estate/gcp/` mirroring T048
@@ -139,6 +150,7 @@ estate.
 ### Tests for User Story 1
 
 - [x] T056 [US1] (W8) End-to-end deploy test in `tests/e2e/deploy_test.go`: apply, smoke plan, destroy, on each host with Terraform and with OpenTofu; assert nothing remains after destroy and no resource is above subscription or project scope
+  - Audit 2026-11-25: the test is `tests/e2e/deploy_azure_test.go` and `deploy_gcp_test.go`, with shared helpers in `deploy_test.go`. The GCP leftover check now covers every resource type the deployment creates (a test fails on an uncovered type) and reports the documented survivors by name. Not yet run on a real project (T197).
 - [x] T057 [P] [US1] (W5) Preflight in `deploy/azure/preflight.tf` and `deploy/gcp/preflight.tf` that fails early with the name of a missing right
 
 **Checkpoint**: quickstart sections 1 and 2 pass on both hosts.
@@ -159,8 +171,10 @@ as held.
 - [x] T062 [P] [US3] (W8) `tests/conformance/sourcepolicy_test.go`: submit every `denied/` corpus fixture through the API and assert rejection before execution (FR-014)
 - [x] T063 [P] [US3] (W8) `tests/conformance/location_test.go`: bundle pointing at another workspace's state denied; forged workspace claim denied (FR-012, FR-015)
 - [x] T064 [P] [US3] (W8) `tests/conformance/secrets_test.go`: planted secret, plain and encoded, absent from every chunk kind across plan, drift, and generate; no plan file or raw plan data in storage after a run (FR-018, FR-019, SC-004)
+  - Audit 2026-11-25: the generate leg could not reach a secret; it now imports resources that carry the planted secret. Every chunk kind must be seen, a secret split into characters is detected, and stored objects are searched at any depth. Live parts not yet run (T197).
 - [x] T065 [P] [US3] (W8) `tests/conformance/egress_test.go`: non-allowlisted destination unreachable from a runner; reported as "documented exception" on Azure minimal (FR-016)
 - [x] T066 [P] [US3] (W8) `tests/conformance/visibility_audit_test.go`: another caller can't read a run; every request including rejected ones has an audit record (FR-020, FR-021, SC-010)
+  - Audit 2026-11-25: now also asserts the records for a bundle upload, the first read of a result, a run the runner denied, a malformed request and a run of an unknown bundle. Live parts not yet run (T197).
 - [x] T119 [P] [US3] (W8) `tests/conformance/runner_isolation_test.go`: with a runner identity, reading or writing the record store is denied; reading `content/` or another workspace's prefix is denied; overwriting or deleting an output chunk is denied (FR-049, FR-050)
 - [x] T120 [P] [US3] (W8) `tests/conformance/platform_hardening_test.go`: shared-key and anonymous access to platform storage refused; an audit event for a rejected request is present in the host's logging service; a read of sample-estate state appears in access logs (FR-021, FR-051, FR-052)
 - [x] T067 [US3] (W8) Permission drift check in `tests/conformance/cmd/permcheck/`: fails if any plan identity has a write, lock, or cross-workspace permission, any caller can reach state or secrets, or any long-lived cross-cloud credential exists; scheduled workflow in `.github/workflows/permcheck.yml` (FR-048) Also fails if any runner identity can reach the record store or another workspace's prefix, or if any platform identity has a key or client secret.
@@ -196,6 +210,7 @@ as held.
 - [x] T077 [US5] (W3) Longest-prefix registry lookup and the `not_onboarded` / `not_assigned` results in `internal/api/resolve.go`
 - [x] T078 [US5] (W1) Cross-workspace `dependency` rule with the "add mock outputs" message in `internal/sourcecheck/rules/dependency.go`; same-workspace dependencies resolve from real state in `internal/runner/exec.go`
 - [x] T079 [US5] (W8) `tests/e2e/workspace_test.go` covering US5 scenarios 1–6 on each host
+  - Audit 2026-11-25: the test file runs on the dev host. Scenarios 2 and 3 are proven on each host by the conformance suite (`TestWorkspaceBoundary`), which the file header now says; live onboarding and offboarding steps were added to both deploy tests and have not run yet (T197).
 
 ---
 
@@ -219,6 +234,7 @@ as held.
 **Independent Test**: quickstart.md section 7, drift rows.
 
 - [x] T084 [US7] (W2) ⚡ Spike 8: refresh-only with no submitted code against the sample estate on both clouds; decide between a platform-generated root and requiring a stored bundle; record in `docs/spikes/refresh-only.md`
+  - Audit 2026-11-25: items 3 and 4 of the record are still unproven on real clouds; listed in spec.md "Accepted gaps", pending the owner's confirmation.
 - [x] T085 [US7] (W2) Implement `drift_refresh` and `drift_full` in `internal/runner/drift.go`
 - [x] T086 [US7] (W3) Record commit-to-bundle mapping on upload and resolve `revision` for `drift_full` in `internal/api/runs.go`; return a clear error when no bundle is stored
 - [x] T087 [P] [US7] (W4) Implement `iac drift` in `cmd/iac/drift.go` and the local `drift_check` tool in `cmd/iac/mcp.go`
@@ -233,10 +249,12 @@ as held.
 **Independent Test**: quickstart.md section 7, generate row.
 
 - [x] T089 [US8] (W2) ⚡ Spike 9: sensitive and write-only attributes in generated configuration; record in `docs/spikes/generate-config.md`
+  - Audit 2026-11-25: generate has run with `terraform_data` on real clouds and `random_password` locally, never with `azurerm` or `google`; listed in spec.md "Accepted gaps", pending the owner's confirmation.
 - [x] T090 [US8] (W2) Implement `generate` in `internal/runner/generate.go`: generated files stripped of comments, sensitive attributes replaced with variable references or placeholders, redacted; state never written
 - [x] T091 [US8] (W3) Enforce operation by caller type for `generate` in `internal/authz/` with the `operation_not_allowed` problem
 - [x] T092 [P] [US8] (W4) Implement `iac generate` in `cmd/iac/generate.go` and the local `generate_config` tool
 - [x] T093 [P] [US8] (W8) Add `examples/sample-estate/*/import-example/` and `tests/e2e/generate_test.go` covering US8 scenarios 1–3
+  - Audit 2026-11-25: the e2e test now reads the provider's schema and asserts no sensitive attribute is written in clear. The replacement by a variable reference is still proven only on imitated output: no provider in the mirror has a settable sensitive attribute (T198).
 
 ---
 
@@ -252,11 +270,13 @@ switch.
 - [x] T096 [US9] (W3) Remote MCP endpoint in `internal/api/mcp.go` over streamable HTTP behind bearer validation: `get_status`, `get_result`, `list_units`, `start_full_drift`; no tool accepts file content
 - [x] T097 [P] [US9] (W5) Wire `trusted_github_repositories` and `service_callers` into `deploy/azure/` and `deploy/gcp/`
 - [x] T098 [US9] (W9) ⚡ Spike 11: provision an Entra Agent ID blueprint and agent identities from Terraform with both tools; record in `docs/spikes/agent-id.md`
+  - Audit 2026-11-25: the objects were created with OpenTofu only, not "with both tools"; listed in spec.md "Accepted gaps", pending the owner's confirmation.
   - Closed by T166 (2026-11-24): the objects were created on a real tenant on 2026-11-23 and a real agent identity token was accepted on 2026-11-24; `docs/spikes/agent-id.md` records both.
 - [x] T099 [US9] (W9) Implement `modules/azure-agent-id/` and the `enable_agent_id` and `agent_sponsors` variables in `deploy/azure/` (off by default; one agent identity per workspace with a sponsor)
 - [x] T100 [US9] (W3) Accept agent-identity tokens in `internal/auth/entra.go` (`azp` as principal, identity type claim) and map them to `cloud_agent`
 - [x] T101 [P] [US9] (W8) Add `examples/github-cloud-agent/` (workflow) and `examples/drift-scheduler/` (sample service caller)
 - [ ] T102 [US9] (W8) `tests/e2e/nonhuman_test.go` covering US9 scenarios 1–5
+  - Audit 2026-11-25: the repository is on GitHub (private). What is left needs a deployment that trusts it: a real GitHub Actions token against the API.
   - Still open 2026-11-24: a real Entra agent token and both interactive sign-ins have run; a real GitHub Actions token has not (needs the repository on GitHub, T158).
 
 ---
@@ -269,6 +289,7 @@ idle cost limit.
 **Independent Test**: quickstart.md section 8.
 
 - [x] T103 [US10] (W9) ⚡ Spike 7: Azure hardened network (service endpoints on the delegated subnet, route to a name-allowlisting proxy VM, measured idle cost); record in `docs/spikes/azure-hardened.md`
+  - Audit 2026-11-25: the idle cost is computed from list prices, not measured, and is about 55 USD a month at the size that ran; in spec.md "Accepted gaps".
 - [x] T104 [P] [US10] (W9) ⚡ Spike 6: FQDN rules on Cloud Run Direct VPC egress in a project with no organization; fallback to IP-range rules; record in `docs/spikes/gcp-hardened.md`
 - [x] T105 [US10] (W9) Implement `modules/azure-hardened/` and the `profile = "hardened"` wiring in `deploy/azure/` The proxy VM has no public IP, no SSH, automatic OS patching, and a boot-time configuration only.
 - [x] T106 [P] [US10] (W9) Implement `modules/gcp-hardened/` and the `profile = "hardened"` wiring in `deploy/gcp/`
@@ -292,6 +313,7 @@ idle cost limit.
 - [x] T114 (W8) Measure SC-001, SC-002, and SC-005 on both hosts and record results in `docs/validation.md`
   - Closed by T157: the Azure warm clause was measured on 2026-11-23 (12 back-to-back and spaced runs, every first line within 60 s).
 - [ ] T115 (W10) Run every section of quickstart.md on both hosts and fix any drift between the docs and the product
+  - Audit 2026-11-25: left: the cloud agent row and the service caller row of section 7, on a real deployment; they no longer wait on the repository.
   - Still open 2026-11-24 with T158: the GitHub sections of the quickstart need the repository on GitHub.
 
 ---
@@ -304,9 +326,9 @@ an action by the owner first. Where something cannot be tested (no access, or co
 says so and the gap is recorded in spec.md under "Accepted gaps".
 
 Re-opened by the audit: T098 (no Agent ID object was ever created; closed by T166), T102 (no
-real issuer; closed by T158), T111 ("measured" was list-price arithmetic; closed by T163),
+real issuer; open with T158), T111 ("measured" was list-price arithmetic; closed by T163),
 T114 (Azure warm clause not measured; closed by T157), T115 (quickstart parts never run;
-closed by T158).
+open with T158).
 
 ### Source check (W1)
 
@@ -321,6 +343,7 @@ closed by T158).
 - [x] T127 (W1) Model `get_original_terragrunt_dir()` as the consuming unit's directory in included and read files (`rules/eval.go`)
   - Done when: a corpus fixture that escapes the bundle through a shared file is refused, and a test compares the checker's value with real `terragrunt render` for a unit, an included file, and a file read with `read_terragrunt_config`.
 - [x] T128 (W1) Refuse data sources that return the content of stored objects or secrets (bucket and blob object content, secret versions, Key Vault secrets and certificates, remote state), with `catalog.data_source_allowlist` to permit named types
+  - Audit 2026-11-25: the allowlist was tested only through a field production does not use; a test now goes through the catalog.
   - Checked 2026-11-24: both roots, the deployment contract and `docs/decisions.md` carry the setting; root tftests cover it.
   - Checker side done 2026-11-22 (42 refused types, each with a fixture; the catalog model carries the allowlist). Left: the setting in both roots, the `login_config` output and the deployment contract.
   - Done when: each refused type has a denied-corpus fixture; a type named in the allowlist passes; the default list and the reason are in `docs/decisions.md`; `contracts/deploy-variables.md` and both roots carry the new setting.
@@ -328,12 +351,14 @@ closed by T158).
 ### Runner (W2)
 
 - [x] T129 (W2, W5) Azure warm runner: hide the queue message, claim the run, then delete the message; a claim that fails for any reason other than "already claimed", or an instance stopped before the claim, leaves the message to reappear for the job
+  - Audit 2026-11-25: a lost-run case was found and fixed: a claim that was written but reported an error is now read back and owned. Left: a create that lands, reports an error, and whose read-back also fails (T199).
   - Shown on a real deployment 2026-11-23 (T157): a message held and never claimed reappeared with delivery count 1 and the run was executed once, by the job.
   - Done when: unit tests show the message survives a failed claim and a stop between receive and claim, and is deleted only after the claim; an e2e test on the dev host shows such a run is executed exactly once by the fallback; `contracts/runner.md` says so; ⚡ shown once on a real deployment by stopping the warm instance mid-receive (T157).
   - Offline part done 2026-11-22; the check on a real deployment is in T157. The job path has the same order (delete, then claim) when claims are on; T188.
 - [x] T130 (W2) Plan policy fails closed: with blocking on, a missing, unreadable, or empty policy directory fails the run; with blocking off it writes a log line and a `policy` chunk saying it was skipped
   - Done when: tests cover the three directory states for both settings.
 - [x] T131 (W2) Run gitleaks through the tool runner as the tool user, and state in `contracts/runner.md` that it may run before the source check because it reads only text the runner wrote
+  - Audit 2026-11-25: the test of the scanner's identity never ran in CI. `make test-root` now runs every root-only test and fails unless each one ran and passed; a test keeps its list complete.
   - Done when: a test shows the scanner's process has the tool user's identity and environment, and the "no tool before the source check" test covers the real invocation path.
 - [x] T132 (W2) Always report a run's end: a failed progress write no longer blocks the final `status` chunk, and the final write uses its own short-lived context with retries after cancellation
   - Done when: tests inject one failing progress write, and a cancellation mid-plan, and the `status` chunk is written in both.
@@ -342,8 +367,10 @@ closed by T158).
 - [x] T134 (W2) Pass modules downloaded while a dependency is initialised through the downloaded-code check
   - Done when: an e2e test with a dependency whose module source is unapproved is denied; if Terragrunt's cache layout makes this impossible, the test documents the attempt and the residual risk is recorded in `docs/security-model.md` and spec.md "Accepted gaps".
 - [x] T135 (W2) Redaction: collect the keys of sensitive maps; list the remaining limits (values under 6 bytes, sensitive booleans, uncommon encodings) in `docs/security-model.md`
+  - Audit 2026-11-25: the remaining limits were missing from `docs/security-model.md`; added on the documentation branch.
   - Done when: a test shows a sensitive map key copied into an unmasked attribute is scrubbed, and each documented limit has a test that pins today's behaviour.
 - [x] T136 (W2, W8, W10) Third-party credentials as `TF_VAR_*`: recommend provider environment variables in `docs/operations.md`, state next to the `TF_VAR_` option that any developer of the workspace can read such a value, and warn at plan time when a credential is mapped to a `TF_VAR_` name
+  - Audit 2026-11-25: the docs said only the Azure root warns; corrected on the documentation branch, with a plain recommendation.
   - Checked 2026-11-24: both roots warn (tftest) and `tests/e2e/credentials_test.go` pins the limit.
   - Root warnings and the e2e tests done 2026-11-22.
   - Done when: both roots emit the warning (tftest); an e2e test shows a transformed `TF_VAR_` credential reaching output (pinning the documented limit) and a provider-environment credential not reachable from HCL.
@@ -363,11 +390,13 @@ closed by T158).
 - [x] T141 (W3, W4) Replace the 2-minute whole-request read timeout with a header timeout and a body deadline sized for the largest bundle, in the API and the CLI
   - Done when: a test uploads a maximum-size bundle over a throttled connection and succeeds; a stalled upload is still cut off.
 - [x] T142 (W3) Declare `500` on every operation and the caller-type header as a parameter in `contracts/plan-api.openapi.yaml`; make the contract test fail on any undocumented status
+  - Audit 2026-11-25: two undocumented answers were reachable (413 on a GET with a large body, 415 from the remote tools endpoint). Both now give a documented problem response, and the contract test provokes large bodies and wrong headers on every operation.
   - Done when: generated code is regenerated and the contract test fails when a handler returns a status the contract lacks.
 
 ### Infrastructure (W5, W6)
 
 - [x] T188 (W2, W5) Azure job path with claims on: hold the message, claim, then delete, as the warm path does, so a job whose claim fails for a reason other than "taken" does not lose the run
+  - Audit 2026-11-25: see T129: the same fix covers the job path.
   - Done when: unit and e2e tests show the run is executed once after a failed claim; without claims the job keeps deleting first.
 - [x] T187 (W5, W6, W3) Add a "nothing was started" error to the Dispatcher contract (`internal/cloud/iface`), returned by each host only when it is certain no runner started; the API rejects a run only on that error and leaves every other failed dispatch queued for the sweep. Also check on a real deployment whether either host's front end cuts off a long upload before the API's own body deadline ⚡
   - Reviewed 2026-11-24: the integration contract suites ran on both real hosts (2026-11-23), both upload limits are recorded, and the three Azure queue questions are answered in `docs/validation-azure.md` (the scaler counts held messages, a claim takes under a second, the queue reports deliveries).
@@ -379,6 +408,7 @@ closed by T158).
   - Offline part done 2026-11-22 (refusal, custom role without log, key and run-history reads, tests). Left: the conformance attack, with a workspace whose read scope is the platform subscription, on a real deployment (T190).
   - Done when: tftests cover the refusal and the role; a conformance attack in which a plan identity with a subscription-wide read scope queries both Log Analytics workspaces is recorded as held on a real deployment; the decision is in `docs/decisions.md`.
 - [x] T144 (W5, W8, W10) ⚡ Runner output scope: record in `docs/decisions.md`, `docs/security-model.md` and `docs/deploy-production.md` that a workspace's runner can create output under any run of its own workspace, that this is accepted for this platform's cost target, and that an enterprise deployment closes it with per-run credentials (a short-lived credential scoped to one run's prefix, issued at dispatch); add a conformance attack that tries to change an existing output object through an append blob on Azure
+  - Audit 2026-11-25: the output scope and the per-run credential design were only in `docs/decisions.md`; added to `docs/security-model.md` and `docs/deploy-production.md` on the documentation branch.
   - Append-blob attack held again on the hardened run of 2026-11-24 (10 held).
   - Docs and the append-blob attack's suite code done 2026-11-22. The attack may be violated on its first live run: Azure documents Append Block under the action the runner's create-only role holds; if so, narrow the role.
   - Done when: the docs describe the per-run credential design and what it needs on each host; the append-blob attack is recorded as held, or the role is narrowed until it is.
@@ -409,14 +439,17 @@ closed by T158).
 - [x] T189 (W6) The GCP API host builds a Secret Manager client and a runner identity it never uses (`internal/cloud/gcp/register.go`); build both only for the runner
   - Done when: a test shows the API host holds neither.
 - [x] T152 (W5, W6, W10) Small fixes: stale comment in `deploy/gcp/hardened.tf`; the GCP API host no longer builds a secret client or runner identity; `docs` state that Azure run output stays recoverable 7 days past retention; ⚡ confirm on a new project whether the two preflight APIs are on by default, and document the manual step if not
+  - Audit 2026-11-25: the new-project check is still not run; in spec.md "Accepted gaps".
   - The new-project check could not be run (no new project); listed in spec.md "Accepted gaps" 2026-11-24.
   - Done when: each is fixed or documented; the new-project check is recorded, or listed as an accepted gap if no new project is available.
 
 ### Design decisions (coordinator)
 
 - [x] T153 Amend constitution Principle III and its hardened-profile text, FR-005 and FR-016 to list the two hardened egress exceptions (Azure service endpoints reach any storage account or vault in the region; GCP reaches every Google API, and Secret Manager and Firestore have no network control), what closes each (private endpoints; an organization with VPC Service Controls), and that the conformance report shows them
+  - Audit 2026-11-25: plan.md, research.md and the adopter docs still said one or two exceptions; all now say four, as the constitution does.
   - Done when: constitution, spec, `docs/decisions.md` and `docs/security-model.md` agree, "awaiting the owner's confirmation" is gone, and the conformance suite records both as documented exceptions.
 - [x] T154 Amend constitution Principle IV for the optional warm runner; state in SC-008 that opt-in features with a fixed charge are outside the idle limit and are listed with their cost; mark the Azure warm runner experimental until T157
+  - Audit 2026-11-25: spec.md, plan.md and the docs still said the Azure warm runner had not run; corrected to the records of 2026-11-23 and 2026-11-24.
   - Done when: constitution, spec, plan.md and the docs agree.
   - Constitution 1.4.0 and SC-008 amended 2026-11-22 with the owner's approval. The matching wording in the docs and the conformance report's exception rows are done under T170 and T149.
 - [x] T155 Record every change to a frozen file since the freeze in `specs/001-speculative-plan-platform/frozen-changes.md`: commit, file, what changed, who asked
@@ -427,6 +460,7 @@ closed by T158).
   - Reviewed 2026-11-24 against the record of 2026-11-23 and the hardened run: first-line times, the warm attacks (24 held on hardened), a run during a revision change, and the held-message case are in both validation pages; the billing basis is in "Accepted gaps".
   - Done when: results are in `docs/validation.md` and `docs/validation-azure.md`; the billing basis is recorded if Cost Management shows it within the run, else listed as an accepted gap.
 - [ ] T158 (W8) ⚡ 👤 Runs that need the owner or a public repository: interactive Entra sign-in and the Google OAuth-client sign-in (T168); GitHub Actions callers, the example workflow and the scheduled permission check against a real deployment (after T181); quickstart sections never run
+  - Audit 2026-11-25: the repository is on GitHub (private) and CI passes; the GitHub Actions callers, the example workflow and the scheduled permission check still need a deployment that trusts it.
   - 2026-11-24: both sign-ins done (T168). Left: the GitHub Actions callers, the example workflow and the scheduled permission check, after the first push (T181).
   - Done when: each is recorded as run, or listed in spec.md "Accepted gaps" with the reason.
 - [x] T159 (W5, W7) Azure state in another subscription: a root `deploy/crosssub/azure-state` that the state subscription's owner applies, granting the workspace plan identities read access with the same conditions, and the lookup of state accounts outside the platform subscription
@@ -448,6 +482,7 @@ closed by T158).
 - [x] T163 (W10) Reword cost claims to "computed from list prices on <date>"; read the bill of one idle week if a deployment is left up for T157
   - Done when: no document says "measured" for a figure that was computed.
 - [x] T164 (W9) ⚡ Azure hardened at a proxy size with quota (owner's exception, T162): deploy test, conformance with no inconclusive attempt, quickstart, with GCP state (closes T107)
+  - Audit 2026-11-25: the 3 inconclusive attempts, the quickstart not walked on this profile, and no e2e deploy test on a hardened profile are in spec.md "Accepted gaps", pending the owner's confirmation.
   - Done 2026-11-24 at `Standard_D1pls_v7`. The full run had 3 inconclusive attempts (the storage network checks, run from inside the operator range); that test alone, with the operator range moved, held 4 of 4. Plans as a caller ran through the CLI; the quickstart was not walked section by section again on this profile.
   - Done when: results are in `docs/validation-azure.md`, which states the size used, its monthly cost, and that the default size has not run on a real deployment.
 - [x] T165 (W6) GCP hardened: default `restrict_platform_storage` to `false` until it has run on a real deployment, since Owner alone cannot apply it
@@ -462,15 +497,20 @@ closed by T158).
 ### Consistency (W10, coordinator)
 
 - [x] T169 Bring plan.md, spec.md, research.md and data-model.md up to the build (requirement count, spike count, warm runner, GCP hardened egress, spec status, FR numbering, `module_source_allowlist`, `egress_destinations`, catalog versions)
+  - Audit 2026-11-25: spec.md, plan.md and research.md brought up to the validation records (Agent ID, the policy archive, the warm runner, constitution 1.4.0, the file layout).
 - [x] T170 Fix the contradictions inside the docs listed by the audit, and remove task IDs from the `Makefile`
+  - Audit 2026-11-25: closed. The Makefile carries no task ID, and the task IDs in comments under `deploy/` and `modules/` are gone.
   - Docs half done 2026-11-22; the Makefile half is with the CI work.
 - [x] T171 Versions: `versions.env` is the only pin (Go patch version, golangci-lint, the proxy VM images); align provider version floors across modules; record in `docs/decisions.md` why provider lock files are not committed
+  - Audit 2026-11-25: the check missed several shapes of pin (a download URL, `go install …@v`, `ENV X_VERSION=`, a workflow `env`, an action by tag, shell and Go source); it now catches each. The proxy VM image families are in `versions.env`, and a test keeps the modules equal to them.
   - Done when: `tests/consistency` fails on a version pinned anywhere else.
 - [x] T172 Record every default the audit found without a reason in `docs/decisions.md`; protect audit data from `destroy` on the hardened profile (delete protection on, no `force_destroy`), destroyable on minimal
+  - Audit 2026-11-25: turning `prevent_destroy` off passed every test. Neither tool can plan a destroy in a test, so a module test and a consistency test now read the setting from the source.
   - Done 2026-11-24. Finding on the live run: a plain destroy with protection on deleted 87 of 106 resources before the protected ones refused; a `prevent_destroy` marker now refuses it at plan time (contract text updated).
   - Done when: tftests assert both profiles' settings.
 - [x] T173 Put the Azure warm-runner spike's probe program under `tests/`
 - [x] T174 Add "Accepted gaps" to spec.md: live applies with Terraform on GCP, OIDC for a CI deploy, issuers other than GitHub, regions other than the two tested, and every gap named by the tasks above; note that constitution amendments go through pull requests once the repository is public
+  - Audit 2026-11-25: eleven gaps the tasks named, or the audit found, were missing; added, marked as recorded on this date and pending the owner's confirmation.
 
 - [x] T192 (W5) Azure sample estate: a third workspace, behind the conformance switch, whose read scope is the platform subscription, with its own state prefix and nothing else, so the read-scope attacks have a subject
   - Done when: tftests cover it on and off, and the conformance suite finds it.
@@ -483,10 +523,12 @@ closed by T158).
   - Offline part done 2026-11-24: the provider deletes at a URL with the type cast before the key, which most likely does nothing; a destroy-time action now sends the documented delete first. Left: confirm on a real tenant that a deploy with Agent ID is destroyed in one pass.
   - Done when: a deploy with `enable_agent_id` is destroyed in one pass on a real tenant, or the cause is outside the platform and the manual step is in `docs/deploy-azure.md`.
 - [x] T194 (W5) Azure: a second `destroy` after the state storage account is gone fails at plan time ("Invalid template interpolation value" on the state role assignment's scope in `modules/azure-workspace`), so a partly destroyed platform cannot be finished with Terraform
+  - Audit 2026-11-25: the test proves the refresh-only plan; neither tool can plan a destroy in a test, and the file now says so. The destroy itself rests on the live record.
   - Shown 2026-11-24: with the estate and its state account deleted first, the platform destroy planned with no lookup error.
   - Offline part done 2026-11-24, in the workspace module and both roots that had the same expression. Left: one destroy on a real deployment after the state account is gone.
   - Done when: a tftest shows a workspace whose state account cannot be found still plans a destroy, and it is shown once on a real deployment.
-- [x] T195 Resume the live runs stopped on 2026-11-23 at the owner's request: the Agent ID token test (the deployer now holds `AgentIdentityBlueprint.AddRemoveCreds.All`), the hardened run on each host (first live run of the reconciled dependency check; on GCP also the backend-state question and the audit-data destroy behaviour), and the second destroy pass for the GCP network `gclive-vpc`
+- [x] T195 Resume the live runs stopped on 2026-11-23 at the owner's request: the Agent ID token test (the deployer now holds `AgentIdentityBlueprint.AddRemoveCreds.All`), the hardened run on each host (first live run of the reconciled dependency check; on GCP also the backend-state question and the audit-data destroy behaviour), and the second destroy pass for the GCP network
+  - Audit 2026-11-25: the destroys of the two deployments left up on 2026-11-23, and the second pass for the GCP network, are not recorded; in spec.md "Accepted gaps".
   - GCP parts done 2026-11-24: hardened run, the gcs backend record and re-init, the dependency check in 2 rounds, the audit-data destroy behaviour found and fixed. Both accounts checked empty by the coordinator (Azure: only `NetworkWatcherRG`; GCP: only the `default` network and the deployer).
   - Azure parts done 2026-11-24 (hardened run, Agent ID token, the azurerm backend record and re-init, nothing left in the account but two soft-deleted Log Analytics workspaces kept 14 days at no charge). GCP parts: see the GCP run.
   - Settled offline 2026-11-24: a bundle COULD make OpenTofu use a backend other than the one the location rule approved (values depending on the command, the time, or a dependency's outputs). Fixed with static rules and a check of the backend OpenTofu actually initialised (runner contract step 6c). The live runs must show that real azurerm and gcs backend records pass that check, and that a re-init leaves the record unchanged.
@@ -497,14 +539,17 @@ closed by T158).
 - [x] T175 Remove `.claude/skills/` and the `.specify/` scripts and templates from the repository; keep `CLAUDE.md`, the constitution and `specs/`
 - [x] T176 Add `SECURITY.md` (GitHub private vulnerability reporting) and `CONTRIBUTING.md`
 - [x] T177 👤 Licence: owner confirms the NOTICE copyright holder; copy LICENSE, NOTICE and the bundled tools' licence texts into both images; name `git` in NOTICE
+  - Audit 2026-11-25: closed. Both images carry the licence files and the smoke script checks them.
   - NOTICE done 2026-11-22 (holder, git). Left: the licence files in both images, checked by the smoke script.
   - Done when: the smoke script finds the licence files in the image.
-- [ ] T178 👤 Squash history to one commit before the first push, after a scan of the final tree for real identifiers; keep a private bundle of the full history outside the repository
+- [x] T178 👤 Squash history to one commit before the first push, after a scan of the final tree for real identifiers; keep a private bundle of the full history outside the repository
+  - Done, seen 2026-11-25: the published history is one commit by the owner and is pushed. The private bundle is as recorded on 2026-11-24.
   - 2026-11-24: the tree was scanned against the values in the local credential files, for non-placeholder GUIDs, task IDs in public docs and deployment names: nothing found. A bundle of the full history is kept outside the repository. Left to the owner: the squash and the push. Owner's decisions of 2026-11-24: the tool floor stays 1.13; the drop of an Azure job message on its fifth delivery is confirmed; the GCP warm runner defaults to the smallest size with room for a measured plan (1 vCPU, 1 GiB).
 - [ ] T179 👤 After the push: the `release` environment, branch protection with Code Owner review; the permission check stays on demand
   - 2026-11-24, set while the repository is private: delete branch on merge, Dependabot alerts and security updates, actions required to be pinned by commit, the `release` environment limited to `v*` tags. Refused by GitHub until the repository is public (free plan): required reviewers on the environment, branch protection with Code Owner review, secret scanning.
 - [ ] T180 👤 Publish `v0.1.0` as a pre-release once Phase 14's security tasks are done; then point the default images at it and test `image_mirror` ⚡
-- [ ] T181 First CI run on GitHub is green, including the image job
+- [x] T181 First CI run on GitHub is green, including the image job
+  - Done, seen 2026-11-25: CI on the default branch passes, the image job included.
   - 2026-11-24: every CI job's steps ran locally and pass (a formatting failure in `deploy/azure/main.tf` was fixed); every pinned action commit exists. The install script and the hosted runner are only tested by the first run on GitHub.
 - [ ] T182 Delete merged worktrees and branches
 
@@ -514,6 +559,27 @@ closed by T158).
 - [ ] T184 👤 When live testing is over: delete the Azure deployer secret and the GCP deployer key
 - [ ] T185 Save the raw conformance reports from the local working directories outside the repository, then delete the directories, the stale state file and the local images
   - 2026-11-24: reports copied to an archive directory outside the repository. Left: delete the working directories after the last live run.
+
+---
+
+## Phase 15: Follow-ups from the audit of 2026-11-25
+
+**Purpose**: a second audit checked every task above against the code, the tests and the
+records. Its findings are noted under the tasks they concern ("Audit 2026-11-25"). What it
+left open is here.
+
+- [x] T196 Fix the defects the audit confirmed and add the tests it found missing (source check, runner, Plan API and CLI, both hosts' modules, the conformance and end-to-end suites, the version check, the release workflow)
+  - Done 2026-11-25: `go build ./...`, `make test` with the real tools and the provider mirror, `make lint`, `make tf-validate` and `make tf-test` (1,298 runs, both tools) pass. Not committed at the time of writing.
+- [ ] T197 ⚡ Run on a real deployment of each host what this audit changed and could not run: the conformance suite with its stricter judging and the 241 denied fixtures, the new generate and audit-record attacks, the GCP leftover check, the onboarding and offboarding steps of both deploy tests, the three new record-store contract tests, and the GCP runner's tightened create condition (a wrong condition would stop runners writing output)
+  - Done when: each is recorded in the validation docs, and the counts of fixtures there are updated.
+- [ ] T198 Add a provider with a settable sensitive attribute to the test mirror, so the replacement of a sensitive attribute by a variable reference is proven with a real provider (US8 scenario 2)
+- [ ] T199 Decide and close the remaining lost-run case: a claim that is written, reports an error, and cannot be read back
+- [ ] T200 Design decisions the audit raised, for the owner: run output stays readable to its requester after their assignment to that workspace is removed; `count` on a comparison of a sensitive value shows one bit of it per plan; three data-source types that may return content are not refused (`google_compute_instance_serial_port`, `google_runtimeconfig_variable`, `azurerm_automation_variable_*`); a parent-folder search with a fallback is now always refused when the file is absent
+  - Done when: each is decided and recorded in `docs/decisions.md`, with a rule or a test where the decision needs one.
+- [ ] T201 Bound the unit listing: `GET /v1/units` and the remote `list_units` tool read a whole bundle into memory with no reservation
+- [ ] T202 Smaller items: a conformance attack in which one workspace's runner reads another's secret; the deploy preflight's list of rights omits queue, table and container writes, lock delete and disk actions; a way for tests to inspect a dev run's directory before it is removed; the `REGISTRY` default in the `Makefile` names the project's own registry
+- [ ] T203 Merge the documentation branch and bring the adopter docs up to this audit's changes: 241 denied fixtures on the next run, the refusal of `data "local_command"` in `docs/security-model.md`, and the open items above in the status page
+- [ ] T204 👤 Owner confirms the entries recorded in spec.md "Accepted gaps" on 2026-11-25, or re-opens the tasks they close (T084, T089, T098, T103, T164, T195)
 
 ---
 

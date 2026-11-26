@@ -255,9 +255,14 @@ func TestWarmQueueFailedClaimLeavesTheRunForTheJob(t *testing.T) {
 		t.Errorf("the job started %s after the command, before the message's hold of %s ended", d, q.hide)
 	}
 	q.waitEmpty()
-	// The warm runner tries its claim three times before it gives up.
+	// The warm runner tries its claim three times before it gives up. Each
+	// failed try reads the claim back, so a later try may find the job's
+	// claim (the message's hold has ended by then) and report the run as
+	// taken; otherwise it reports leaving the run. Either way it never
+	// executes the run, which exactlyOnce checks.
 	deadline := time.Now().Add(time.Minute)
-	for !q.logged("warm: the claim failed; the run is left for the job", run.ID) {
+	for !q.logged("warm: the claim failed; the run is left for the job", run.ID) &&
+		!q.logged("warm: another runner has the run; waiting for the next", run.ID) {
 		if time.Now().After(deadline) {
 			t.Fatal("the warm runner did not report leaving the run")
 		}

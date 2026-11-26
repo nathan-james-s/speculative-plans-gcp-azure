@@ -1,4 +1,4 @@
-# Image mirror (T117, FR-054): with image_mirror on, the platform pulls both
+# Image mirror (FR-054): with image_mirror on, the platform pulls both
 # images through an Azure Container Registry in the adopter's subscription
 # instead of from the public registry. The registry's artifact cache pulls each
 # image from upstream on first use and keeps it, so a deleted or unreachable

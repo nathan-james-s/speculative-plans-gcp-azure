@@ -83,3 +83,36 @@ func TestPublicCheckIsWired(t *testing.T) {
 		t.Fatalf("got:%s", describe(res.Findings))
 	}
 }
+
+// The catalog's data_source_allowlist reaches the rules through Check, the way
+// the CLI and the runner call it: a refused data source type passes when the
+// catalog names it, and only then.
+func TestCatalogDataSourceAllowlistIsWired(t *testing.T) {
+	root := t.TempDir()
+	mustWrite(t, filepath.Join(root, "main.tf"), "data \"azurerm_key_vault_secret\" \"x\" {\n  name         = \"n\"\n  key_vault_id = \"id\"\n}\n")
+	catalog := model.ApprovedCatalog{Providers: []string{"hashicorp/azurerm"}}
+
+	res, err := Check(root, catalog, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasRule(res.Findings, rules.TFDataContent) {
+		t.Fatalf("without the allowlist: want %s, got:%s", rules.TFDataContent, describe(res.Findings))
+	}
+
+	catalog.DataSourceAllowlist = []string{"google_kms_secret"}
+	if res, err = Check(root, catalog, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if !hasRule(res.Findings, rules.TFDataContent) {
+		t.Fatalf("another type on the allowlist: want %s, got:%s", rules.TFDataContent, describe(res.Findings))
+	}
+
+	catalog.DataSourceAllowlist = []string{"azurerm_key_vault_secret"}
+	if res, err = Check(root, catalog, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if !res.OK() {
+		t.Fatalf("the type is on the catalog's allowlist: want no findings, got:%s", describe(res.Findings))
+	}
+}

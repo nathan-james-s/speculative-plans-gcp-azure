@@ -54,6 +54,7 @@ func extractBundle(r io.Reader, dst string, lim BundleLimits) error {
 	seen := map[string]bool{}
 	var total int64
 	files, entries := 0, 0
+	sawRoot := false
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -62,13 +63,20 @@ func extractBundle(r io.Reader, dst string, lim BundleLimits) error {
 		if err != nil {
 			return rejectf("bundle is not a valid tar archive")
 		}
-		if h.Typeflag == tar.TypeDir && (h.Name == "./" || h.Name == ".") {
-			continue // the archive's own root, as `tar -C dir .` writes it
+		isRoot := isArchiveRoot(h)
+		if isRoot && !sawRoot {
+			// The archive's own root, as `tar -C dir .` writes it, once. It is
+			// not an entry of the bundle.
+			sawRoot = true
+			continue
 		}
-		// Every entry counts, whatever its type, before anything is done with
-		// it: the limit bounds the work and memory an archive can cost.
+		// Every other entry counts, whatever its type, before anything is done
+		// with it: the limit bounds the work and memory an archive can cost.
 		if entries++; entries > lim.MaxFiles {
 			return rejectf("bundle has more than %d entries (files and directories)", lim.MaxFiles)
+		}
+		if isRoot {
+			return rejectf("bundle lists its root directory more than once")
 		}
 		name, err := cleanEntry(h.Name)
 		if err != nil {
@@ -130,6 +138,14 @@ func writeEntry(target string, r io.Reader, size int64) error {
 		return rejectf("bundle file size does not match its header")
 	}
 	return nil
+}
+
+// isArchiveRoot reports whether h is the entry for the archive's own root
+// directory. An archive has at most one: extractBundle and unpackPolicyArchive
+// skip the first without counting it, and count and refuse any other, so an
+// archive of root entries alone can't be read without end.
+func isArchiveRoot(h *tar.Header) bool {
+	return h.Typeflag == tar.TypeDir && (h.Name == "./" || h.Name == ".")
 }
 
 // cleanEntry validates a tar entry name and returns its clean relative form.

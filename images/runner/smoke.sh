@@ -2,7 +2,8 @@
 # Smoke test of the runner image: builds the image, then plans images/runner/smoke
 # inside it with no network, a read-only root filesystem, and the memory host.
 # It proves the pinned tools run, providers come only from the image's mirror, the
-# tool user can plan, and a planted secret never appears in any chunk. It also
+# tool user can plan and can evaluate the image's plan policy (conftest runs as
+# that user), and a planted secret never appears in any chunk. It also
 # builds the Plan API image and checks that both images carry the licence texts
 # of what they contain.
 #
@@ -118,5 +119,9 @@ done
 tail -n 1 "$work/chunks.jsonl" | grep -q '"kind":"status"' || { echo "FAIL: the last chunk is not the status" >&2; fail=1; }
 tail -n 1 "$work/chunks.jsonl" | grep -q 'succeeded' || { echo "FAIL: the run did not succeed" >&2; cat "$work/log.jsonl" >&2; fail=1; }
 grep -q 'random_password.db will be created' "$work/chunks.jsonl" || { echo "FAIL: no plan text for the mirrored provider" >&2; fail=1; }
+# conftest ran, as the tool user, on the image's policy: a policy chunk with a
+# result, not one that says the policy was skipped.
+grep '"kind":"policy"' "$work/chunks.jsonl" | grep -q 'result' || { echo "FAIL: no policy chunk: the plan policy was not evaluated" >&2; fail=1; }
+if grep '"kind":"policy"' "$work/chunks.jsonl" | grep -q 'skipped'; then echo "FAIL: the plan policy was skipped" >&2; fail=1; fi
 [ "$fail" -eq 0 ] && echo "smoke test passed"
 exit "$fail"

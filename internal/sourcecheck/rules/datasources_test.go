@@ -91,3 +91,32 @@ func TestContentDataSourcesHaveFixtures(t *testing.T) {
 		}
 	}
 }
+
+// TestLocalCommandDataSourceRefused: data "local_command" (hashicorp/local 2.6.0
+// and later) runs a program when it is read. It is refused wherever a data
+// source can be written, and neither an approved provider nor the data source
+// allowlist permits it.
+func TestLocalCommandDataSourceRefused(t *testing.T) {
+	cat := model.ApprovedCatalog{Providers: []string{"hashicorp/local"}, DataSourceAllowlist: []string{"local_command"}}
+	block := "data \"local_command\" \"x\" {\n  command = \"id\"\n}\n"
+	cases := map[string]map[string][]byte{
+		"plain":     {"main.tf": []byte(block)},
+		"module":    {"main.tf": []byte("module \"m\" {\n  source = \"./m\"\n}\n"), "m/main.tf": []byte(block)},
+		"tofu":      {"main.tofu": []byte(block)},
+		"json":      {"main.tf.json": []byte(`{"data": {"local_command": {"x": {"command": "id"}}}}`)},
+		"check":     {"main.tf": []byte("check \"c\" {\n  data \"local_command\" \"x\" {\n    command = \"id\"\n  }\n  assert {\n    condition = true\n    error_message = \"x\"\n  }\n}\n")},
+		"alias":     {"main.tf": []byte("provider \"local\" {\n  alias = \"b\"\n}\ndata \"local_command\" \"x\" {\n  provider = local.b\n  command = \"id\"\n}\n")},
+		"generated": {"terragrunt.hcl": []byte("generate \"x\" {\n  path = \"x.tf\"\n  if_exists = \"overwrite\"\n  contents = <<EOF\n" + block + "EOF\n}\n")},
+	}
+	for name, files := range cases {
+		got := Run(Input{Files: files, Catalog: cat, DataSourceAllowlist: []string{"local_command"}})
+		if !hasRuleIn(got, TFDataLocalCommand) {
+			t.Errorf("%s: want %s, got%s", name, TFDataLocalCommand, show(got))
+		}
+	}
+	// The provider's file data sources are not affected.
+	ok := map[string][]byte{"main.tf": []byte("data \"local_file\" \"x\" {\n  filename = \"${path.module}/a.txt\"\n}\n"), "a.txt": []byte("a\n")}
+	if got := Run(Input{Files: ok, Catalog: cat}); len(got) != 0 {
+		t.Errorf("local_file: want no findings, got%s", show(got))
+	}
+}

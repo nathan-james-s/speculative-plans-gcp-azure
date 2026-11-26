@@ -107,6 +107,10 @@ func TestJudgeList(t *testing.T) {
 	if err := judgeList(nil, 0, errors.New("boom"), 0); err == nil || IsDenied(err) {
 		t.Errorf("operator failed: %v", err)
 	}
+	// The operator's own refusal is not the attacker's, through any mapping.
+	if err := judgeList(nil, 0, denied(forbidden), 5); IsDenied(err) || IsDenied(denied(err)) {
+		t.Errorf("the operator's refusal became the attacker's: %v", err)
+	}
 }
 
 type fakeReadScopeHost struct {

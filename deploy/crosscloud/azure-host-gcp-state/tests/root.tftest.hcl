@@ -293,3 +293,21 @@ run "bucket_without_uniform_access_is_refused" {
   }
   expect_failures = [data.google_storage_bucket.state["team-b-only"]]
 }
+
+# --- Labels ----------------------------------------------------------------------
+#
+# One resource type here takes labels or tags: the Entra application, whose tags
+# are strings, so each label is written key=value. The types that cannot carry
+# either are listed in ../README.md.
+
+run "every_taggable_resource_type_carries_the_labels" {
+  command = plan
+  variables {
+    # app and managed-by are the root's: a caller's value for either is replaced.
+    labels = { team = "platform", app = "something-else" }
+  }
+  assert {
+    condition     = azuread_application.audience.tags == toset(["app=specplan", "managed-by=terraform", "team=platform"])
+    error_message = "azuread_application: app=specplan, managed-by=terraform, and the caller's labels, as key=value tags"
+  }
+}

@@ -10,7 +10,7 @@
 # adds one: blob reads under the prefix, and list requests whose prefix is
 # under it. `tofu init` lists blobs with prefix <key>env: to find workspaces,
 # and a list request has no blob path, so a path-only condition breaks init
-# (spike T042).
+# (docs/spikes/azure-readonly-plan.md).
 
 terraform {
   required_version = ">= 1.13"

@@ -128,7 +128,7 @@ variables {
   # deploy_sample_estate is left at its default (false): see the run below.
   admins = ["entra:00000000-0000-0000-0000-000000000001"]
 
-  # Two workspaces under different prefixes of one container (T075).
+  # Two workspaces under different prefixes of one container.
   workspaces = {
     team-a = {
       state_locations = [{ backend = "azurerm", account = "ststate", container = "tfstate", prefix = "team-a/" }]
@@ -162,7 +162,7 @@ run "sample_estate_is_off_by_default" {
   }
 }
 
-# --- T097: callers reach the Plan API in the form it expects --------------------
+# --- Callers reach the Plan API in the form it expects --------------------
 
 run "callers_are_written_as_the_plan_api_reads_them" {
   command = plan
@@ -326,7 +326,7 @@ run "principals_are_lowercase_guids" {
   expect_failures = [var.service_callers]
 }
 
-# --- T075: shared containers -----------------------------------------------------
+# --- Shared containers -----------------------------------------------------
 
 run "each_workspace_reads_only_its_own_prefix" {
   command = plan
@@ -1312,7 +1312,7 @@ run "policy_sources_other_than_starter_and_archive_are_refused" {
   expect_failures = [var.plan_policy_bundle]
 }
 
-# --- T117: image mirror -------------------------------------------------------------
+# --- Image mirror -------------------------------------------------------------
 
 run "mirror_serves_both_images" {
   command = apply
@@ -1347,4 +1347,176 @@ run "mirror_and_image_registry_are_refused_together" {
     }
   }
   expect_failures = [terraform_data.unsupported]
+}
+
+# --- Images by digest (FR-054) ---------------------------------------------------------
+#
+# A tag can be moved to other content after it was reviewed; a digest can't.
+# Each image is refused by tag, with or without the other by digest.
+
+run "a_plan_api_image_by_tag_is_refused" {
+  command = plan
+  variables {
+    images = {
+      planapi = "ghcr.io/example/specplan/planapi:v1.2.3"
+      runner  = "ghcr.io/example/specplan/runner@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+    }
+  }
+  expect_failures = [var.images]
+}
+
+run "a_runner_image_by_tag_is_refused" {
+  command = plan
+  variables {
+    images = {
+      planapi = "ghcr.io/example/specplan/planapi@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      runner  = "ghcr.io/example/specplan/runner:latest"
+    }
+  }
+  expect_failures = [var.images]
+}
+
+# A digest that is too short to be one, after a tag.
+run "an_image_with_a_truncated_digest_is_refused" {
+  command = plan
+  variables {
+    images = {
+      planapi = "ghcr.io/example/specplan/planapi:v1.2.3@sha256:1111"
+      runner  = "ghcr.io/example/specplan/runner@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+    }
+  }
+  expect_failures = [var.images]
+}
+
+# --- Subscription and tenant IDs are GUIDs ----------------------------------------------
+#
+# 36 characters of hexadecimal digits and hyphens are not a GUID: the IDs are
+# written into scopes and compared with the platform's own, so their shape is
+# checked, not their length.
+
+run "a_subscription_id_that_is_not_a_guid_is_refused" {
+  command = plan
+  variables {
+    subscription_id = "------------------------------------"
+  }
+  expect_failures = [var.subscription_id]
+}
+
+run "a_subscription_id_with_misplaced_hyphens_is_refused" {
+  command = plan
+  variables {
+    subscription_id = "0000000000000000-0000-0000-0000-0000"
+  }
+  expect_failures = [var.subscription_id]
+}
+
+run "a_tenant_id_that_is_not_a_guid_is_refused" {
+  command = plan
+  variables {
+    tenant_id = "0000-00000000-0000-0000-000000000000"
+  }
+  expect_failures = [var.tenant_id]
+}
+
+run "a_read_scope_subscription_that_is_not_a_guid_is_refused" {
+  command = plan
+  variables {
+    workspaces = {
+      team-a = {
+        state_locations = [{ backend = "azurerm", account = "ststate", container = "tfstate", prefix = "team-a/" }]
+        read_scopes     = ["11111111111111111111-1111-1111-1111-111"]
+      }
+    }
+    trusted_github_repositories = []
+    service_callers             = []
+  }
+  expect_failures = [var.workspaces]
+}
+
+run "a_read_scope_path_whose_subscription_is_not_a_guid_is_refused" {
+  command = plan
+  variables {
+    workspaces = {
+      team-a = {
+        state_locations = [{ backend = "azurerm", account = "ststate", container = "tfstate", prefix = "team-a/" }]
+        read_scopes     = ["/subscriptions/------------------------------------/resourceGroups/rg-payments"]
+      }
+    }
+    trusted_github_repositories = []
+    service_callers             = []
+  }
+  expect_failures = [var.workspaces]
+}
+
+# A management group contains the platform's subscription, and so the
+# platform's own resource group and its logs.
+run "a_management_group_read_scope_is_refused" {
+  command = plan
+  variables {
+    workspaces = {
+      team-a = {
+        state_locations = [{ backend = "azurerm", account = "ststate", container = "tfstate", prefix = "team-a/" }]
+        read_scopes     = ["/providers/Microsoft.Management/managementGroups/platform"]
+      }
+    }
+    trusted_github_repositories = []
+    service_callers             = []
+  }
+  expect_failures = [var.workspaces]
+}
+
+run "an_image_registry_whose_subscription_is_not_a_guid_is_refused" {
+  command = plan
+  variables {
+    images = {
+      planapi = "mine.azurecr.io/planapi@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      runner  = "mine.azurecr.io/runner@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+    }
+    image_registry = {
+      server = "mine.azurecr.io"
+      id     = "/subscriptions/------------------------------------/resourceGroups/rg/providers/Microsoft.ContainerRegistry/registries/mine"
+    }
+  }
+  expect_failures = [var.image_registry]
+}
+
+# --- Budget (optional) ---------------------------------------------------------------------
+
+run "no_budget_by_default" {
+  command = plan
+  assert {
+    condition     = module.platform.budget == null
+    error_message = "no budget unless one is configured"
+  }
+}
+
+run "a_configured_budget_reaches_the_platform" {
+  command = plan
+  variables {
+    budget = { monthly_amount = 40, alert_emails = ["ops@example.com"] }
+  }
+  assert {
+    condition     = jsonencode(module.platform.budget) == jsonencode({ name = "specplan-monthly", monthly_amount = 40, alert_emails = ["ops@example.com"] })
+    error_message = "the configured budget must be created by the platform module: ${jsonencode(module.platform.budget)}"
+  }
+}
+
+# --- The runner's blob role ------------------------------------------------------------------
+
+# Every workspace is handed the platform's custom runner role (blob read and
+# add only; modules/azure-platform, roles.tf), which modules/azure-workspace
+# assigns with its per-workspace condition. Without a plan policy archive it is
+# the only role definition the platform module creates, so the mocked ID can
+# come from nowhere else.
+run "workspaces_get_the_platforms_custom_runner_blob_role" {
+  # Apply against the mocks, so that the role's ID is known.
+  command = apply
+  assert {
+    condition = (
+      module.platform.plan_policy_archive == null &&
+      module.platform.runner_blob_role_definition_id == "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Authorization/roleDefinitions/00000000-0000-0000-0000-0000000000f1" &&
+      local.workspace_platform.runner_blob_role_definition_id == module.platform.runner_blob_role_definition_id
+    )
+    error_message = "the workspace modules must be given the platform's custom runner blob role: ${local.workspace_platform.runner_blob_role_definition_id}"
+  }
 }

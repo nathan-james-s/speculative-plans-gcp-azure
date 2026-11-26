@@ -538,11 +538,45 @@ func (b *bundle) tgCall(file string, c *hclsyntax.FunctionCallExpr, s *scope) (r
 		}
 	case deniedFuncs[name] != "":
 		add(line, FunctionNotAllowed, fmt.Sprintf("%s() is not allowed: %s", name, deniedFuncs[name]))
+	case name == "find_in_parent_folders":
+		b.tgFindInParents(c, s, line, add)
 	case tgFuncs[name] || tofuFuncs[name]:
 	default:
 		add(line, FunctionNotAllowed, fmt.Sprintf("function %s() is not on the allowlist", name))
 	}
 	return reads
+}
+
+// tgFindInParents refuses a find_in_parent_folders call whose search does not
+// end at a file in the bundle, wherever the call is written and whatever uses its
+// value. The value of such a call is unknown as well (eval.go), so a rule that
+// needs it refuses on its own; this finding says why. A name the check cannot
+// compute is left to those rules.
+func (b *bundle) tgFindInParents(c *hclsyntax.FunctionCallExpr, s *scope, line int, add func(int, string, string)) {
+	names := []string{""}
+	if len(c.Args) > 0 {
+		var ok bool
+		if names, ok = s.strings(c.Args[0]); !ok {
+			return
+		}
+	}
+	for _, name := range names {
+		shown := "find_in_parent_folders()"
+		if len(c.Args) > 0 {
+			shown = fmt.Sprintf("find_in_parent_folders(%q)", name)
+		}
+		switch _, res := s.searchParents(name); res {
+		case findFile:
+		case findMiss:
+			add(line, PathOutsideBundle, shown+" finds no such file above the unit inside the bundle, so Terragrunt goes on searching the directories above the bundle, and only then uses a fallback; name a file that is in the repository above the unit")
+		case findDir:
+			add(line, PathTarget, shown+" finds a directory of that name before any file; name a file")
+		case findAmbiguous:
+			add(line, PathTarget, shown+" finds both terragrunt.hcl and terragrunt.hcl.json in one directory; name the file to find")
+		case findToolDir:
+			add(line, PathOutsideBundle, shown+" searches a tool directory, where tools keep backend settings and credentials; name a file that is in the repository")
+		}
+	}
 }
 
 // tgSource checks terraform.source and stack sources. A local source must stay in

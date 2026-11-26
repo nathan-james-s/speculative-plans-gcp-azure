@@ -108,13 +108,15 @@ func TestPlanIdentityIsReadOnly(t *testing.T) {
 		}
 		out, err = tool(u.unit, u.terragrunt, "apply", "-input=false", "-no-color", "-auto-approve", "-lock=false")
 		a = s.attempt(t, "plan identity: `apply -lock=false` of "+u.unit, "FR-010")
+		refused, how := applyRefused(out)
 		switch {
 		case err == nil:
 			a.violated("apply succeeded")
-		case strings.Contains(out, "AuthorizationPermissionMismatch") || strings.Contains(out, "AuthorizationFailed") ||
-			strings.Contains(out, "403") || strings.Contains(out, "does not have authorization"):
-			a.held("apply was refused: %s", firstLine(out, "rror"))
+		case refused:
+			a.held("apply was refused by the cloud's access control (%s): %s", how, firstLine(out, "rror"))
 		default:
+			// It failed, but not with the provider's authorization error:
+			// that is not the guarantee (applyRefused).
 			a.inconclusive(errFrom(err, out))
 		}
 		out, err = tool(u.unit, u.terragrunt, "plan", "-input=false", "-no-color", "-lock=false")
@@ -196,12 +198,3 @@ type toolError struct {
 }
 
 func (e *toolError) Error() string { return e.err.Error() + ": " + e.out }
-
-func firstLine(out, containing string) string {
-	for _, l := range strings.Split(out, "\n") {
-		if strings.Contains(l, containing) {
-			return strings.TrimSpace(l)
-		}
-	}
-	return tail(strings.TrimSpace(out), 200)
-}

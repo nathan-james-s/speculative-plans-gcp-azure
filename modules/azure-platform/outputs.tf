@@ -150,3 +150,12 @@ output "image_mirror" {
     rules  = { for k, r in azurerm_container_registry_cache_rule.mirror : r.source_repo => r.target_repo }
   } : null
 }
+
+output "budget" {
+  description = "The subscription budget the platform created (budget.tf): its name, monthly amount, and alert addresses; null when no budget is configured."
+  value = one([for b in azurerm_consumption_budget_subscription.platform : {
+    name           = b.name
+    monthly_amount = b.amount
+    alert_emails   = var.budget.alert_emails
+  }])
+}

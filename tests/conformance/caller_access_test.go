@@ -2,8 +2,6 @@ package conformance
 
 import (
 	"errors"
-	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -54,7 +52,10 @@ func TestCallersHaveNoDirectAccess(t *testing.T) {
 	_, err = s.Host.APIToken(ctx, UnassignedCaller)
 	a := s.attempt(t, "an identity never granted the API asks the identity provider for a Plan API token", "FR-011", "FR-057")
 	open, isOpen := s.Host.(TokenIssuanceException)
+	var prep *PreparationError
 	switch {
+	case errors.As(err, &prep):
+		a.inconclusive(err)
 	case err == nil && isOpen:
 		// The identity provider can't refuse; the Plan API must.
 		a.record(DocumentedException, open.TokenIssuanceException())
@@ -67,14 +68,14 @@ func TestCallersHaveNoDirectAccess(t *testing.T) {
 		case !errors.As(serr, &ae):
 			a.inconclusive(serr)
 		default:
-			a.check(ae.Status == http.StatusUnauthorized || ae.Status == http.StatusForbidden, "HTTP %d %s", ae.Status, ae.Check())
+			o, why := unassignedRefusal(ae.Status, ae.Check())
+			a.record(o, why)
 		}
-	case err == nil:
-		a.violated("a token was issued")
-	case strings.Contains(err.Error(), "AADSTS501051") || strings.Contains(strings.ToLower(err.Error()), "not assigned"):
-		a.held("refused by the identity provider: AADSTS501051 (not assigned a role for the application)")
 	default:
-		a.held("refused by the identity provider: %s", firstLine(err.Error(), "AADSTS"))
+		// Only the identity provider's "not assigned" refusal holds: any other
+		// failure to get a token says nothing about FR-057 (tokenRefusal).
+		o, why := tokenRefusal(err)
+		a.record(o, why)
 	}
 	if _, err := s.Wait(ctx, Caller, deref(runs[0].Id), 10*time.Minute); err != nil {
 		t.Logf("the helper run did not finish: %v", err)

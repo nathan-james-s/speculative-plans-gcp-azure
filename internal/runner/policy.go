@@ -148,17 +148,24 @@ func (p *pipeline) usePolicy(what, dir string, problem error) *stop {
 
 // evaluatePolicy runs the adopter's plan policy with conftest on one unit's plan
 // data (contracts/runner.md step 9). The plan data goes in on stdin and is never
-// written to disk. conftest runs from the run's scratch directory, so no
-// conftest.toml from the bundle can apply. Messages may quote plan values, so the
-// report is redacted with everything else.
+// written to disk. Plan data is derived from submitted code, so conftest runs
+// as the tool user (Cmd.Untrusted), like every other tool, never as the
+// runner's own user. Its working directory and HOME are the run's scratch
+// directory, which the runner owns and the tool user can enter but not write:
+// no conftest.toml from the bundle can apply, and nothing an earlier tool left
+// behind is read. The policy itself (the image's directory or the unpacked
+// archive) is the runner's too, readable by the tool user and not writable by
+// it. Messages may quote plan values, so the report is redacted with
+// everything else.
 func (p *pipeline) evaluatePolicy(ctx context.Context, planJSON []byte) (PolicyReport, error) {
 	res, err := p.proc.Run(ctx, Cmd{
 		Path: p.cfg.Tools.Conftest,
 		Args: []string{"test", "--no-color", "--output", "json", "--no-fail", "--parser", "json",
 			"--all-namespaces", "--policy", p.policy.dir, "-"},
-		Dir:   p.scratch,
-		Env:   []string{"PATH=/usr/bin:/bin", "HOME=" + p.lock.home},
-		Stdin: bytes.NewReader(planJSON),
+		Dir:       p.scratch,
+		Env:       []string{"PATH=/usr/bin:/bin", "HOME=" + p.scratch},
+		Stdin:     bytes.NewReader(planJSON),
+		Untrusted: true,
 	})
 	if err != nil {
 		return PolicyReport{}, fmt.Errorf("plan policy: %w", err)

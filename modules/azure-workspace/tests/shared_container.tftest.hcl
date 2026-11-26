@@ -1,4 +1,4 @@
-# Shared state containers (T075) and assignment validation, offline with mocked
+# Shared state containers and assignment validation, offline with mocked
 # providers: `tofu test` or `terraform test` in modules/azure-workspace.
 #
 # Two workspaces may share one container under different prefixes. Each plan

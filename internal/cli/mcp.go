@@ -38,8 +38,11 @@ func (a *App) cmdMCP(ctx context.Context, args []string) error {
 	a.Stdout = io.Discard // nothing but the protocol may reach stdout
 	transport := &sdk.IOTransport{Reader: io.NopCloser(a.Stdin), Writer: nopWriteCloser{out}}
 	err := a.mcpServer().Run(ctx, transport)
-	if err == nil || errors.Is(err, io.EOF) || ctx.Err() != nil {
-		return nil // the client closed stdin, or the process was interrupted
+	if ctx.Err() != nil {
+		return ctx.Err() // interrupted: exit 130, as every command (App.Run)
+	}
+	if err == nil || errors.Is(err, io.EOF) {
+		return nil // the client closed stdin
 	}
 	return fmt.Errorf("serving MCP: %w", err)
 }

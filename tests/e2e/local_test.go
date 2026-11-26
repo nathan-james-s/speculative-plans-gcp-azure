@@ -103,6 +103,7 @@ type recordingStates struct {
 	mu    sync.Mutex
 	asked []model.StateRef
 	read  []model.StateRef
+	given [][]byte
 }
 
 func (r *recordingStates) StateExists(ctx context.Context, ref model.StateRef) (bool, error) {
@@ -113,10 +114,22 @@ func (r *recordingStates) StateExists(ctx context.Context, ref model.StateRef) (
 }
 
 func (r *recordingStates) Read(ctx context.Context, ref model.StateRef) ([]byte, error) {
+	data, err := r.DevStates.Read(ctx, ref)
 	r.mu.Lock()
 	r.read = append(r.read, ref)
+	if err == nil {
+		r.given = append(r.given, slices.Clone(data))
+	}
 	r.mu.Unlock()
-	return r.DevStates.Read(ctx, ref)
+	return data, err
+}
+
+// givenStates are the state bytes the runner was given, which its state
+// copies must still hold after OpenTofu ran (stateCopyFindings).
+func (r *recordingStates) givenStates() [][]byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.given)
 }
 
 func (r *recordingStates) touched() []model.StateRef {
@@ -141,10 +154,13 @@ type devHarness struct {
 	dispatcher *memory.Dispatcher
 	states     *recordingStates
 	stateBase  string // snapshot of the state directory before any run
-	workRoot   string
-	repo       string
-	apiLog     *bytes.Buffer
-	logMu      *sync.Mutex
+	// stateLog is where the state-copy watcher in front of OpenTofu records
+	// what it sees (statecopy_test.go); empty when there is none.
+	stateLog string
+	workRoot string
+	repo     string
+	apiLog   *bytes.Buffer
+	logMu    *sync.Mutex
 
 	mu         sync.Mutex
 	dispatched map[string]time.Time // run ID -> when the runner started
@@ -253,6 +269,12 @@ func newDevHarnessWith(t *testing.T, apiOpt func(*config.API, *api.Options), opt
 	}
 	for _, o := range opts {
 		o(harness)
+	}
+	// OpenTofu runs through the state-copy watcher: the runner plans on a copy
+	// of the state in the run's directory, which is gone when the run ends.
+	if harness.WorkRoot != "" {
+		h.stateLog = filepath.Join(t.TempDir(), "state-copies")
+		harness.Settings.Tools.Tofu = watchStateCopies(t, harness.Settings.Tools.Tofu, harness.WorkRoot, h.stateLog, t.TempDir())
 	}
 	close(ready)
 	// Every runner execution ends before the test's directories go.
@@ -561,6 +583,16 @@ func (h *devHarness) checkInvariants(outputs ...cliResult) {
 	}
 	if snapshot(t, h.states.Dir) != h.stateBase {
 		t.Error("a run wrote to state")
+	}
+	// The copies OpenTofu actually planned on: unchanged, and never locked.
+	if h.stateLog != "" {
+		observed, problems := stateCopyFindings(h.stateLog, h.states.givenStates())
+		for _, p := range problems {
+			t.Errorf("a run wrote to or locked its state: %s", p)
+		}
+		if len(h.states.givenStates()) > 0 && observed == 0 {
+			t.Error("the runner was given state, but no state copy was seen after OpenTofu ran, so a write to it could not be detected")
+		}
 	}
 	for _, ref := range h.states.touched() {
 		if !slices.ContainsFunc(h.statePrefixes, func(p string) bool { return strings.HasPrefix(ref.Key, p) }) {

@@ -6,18 +6,21 @@ package api
 // TestRunVisibility.
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -78,41 +81,49 @@ func (c *contractRecorder) RoundTrip(req *http.Request) (*http.Response, error) 
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	resp.Body = io.NopCloser(bytes.NewReader(body))
+	c.check(req, resp.StatusCode, resp.Header, body)
+	return resp, nil
+}
 
+// check validates one answer to req against the document and records it.
+func (c *contractRecorder) check(req *http.Request, status int, header http.Header, body []byte) {
 	route, params, err := c.router.FindRoute(req)
 	if err != nil {
-		if req.URL.Path != "/healthz" && resp.StatusCode != http.StatusNotFound {
-			c.t.Errorf("%s %s: answered %d but is not in the contract", req.Method, req.URL.Path, resp.StatusCode)
+		if req.URL.Path != "/healthz" && status != http.StatusNotFound {
+			c.t.Errorf("%s %s: answered %d but is not in the contract", req.Method, req.URL.Path, status)
 		}
-		return resp, nil
+		return
 	}
 	op := req.Method + " " + route.Path
-	if resp.Header.Get("Content-Type") == "application/problem+json" {
+	if header.Get("Content-Type") == "application/problem+json" {
 		c.checkProblem(op, body)
+	} else if status >= http.StatusBadRequest {
+		// Whatever the contract says about the status, an error of this API
+		// is a problem document.
+		c.t.Errorf("%s answered %d as %q, not a problem document: %.200s", op, status, header.Get("Content-Type"), body)
 	}
-	documented := route.Operation.Responses.Status(resp.StatusCode) != nil
+	documented := route.Operation.Responses.Status(status) != nil
 	c.mu.Lock()
 	if documented {
 		c.ops[op] = true
 	} else {
-		c.undocumented[fmt.Sprintf("%s %d", op, resp.StatusCode)] = true
+		c.undocumented[fmt.Sprintf("%s %d", op, status)] = true
 	}
 	c.mu.Unlock()
 	if !documented {
-		return resp, nil
+		return
 	}
 	in := &openapi3filter.RequestValidationInput{
 		Request: req, PathParams: params, Route: route,
 		Options: &openapi3filter.Options{AuthenticationFunc: openapi3filter.NoopAuthenticationFunc},
 	}
 	out := &openapi3filter.ResponseValidationInput{
-		RequestValidationInput: in, Status: resp.StatusCode, Header: resp.Header,
+		RequestValidationInput: in, Status: status, Header: header,
 		Body: io.NopCloser(bytes.NewReader(body)), Options: &openapi3filter.Options{IncludeResponseStatus: true},
 	}
 	if err := openapi3filter.ValidateResponse(req.Context(), out); err != nil {
-		c.t.Errorf("%s answered %d with a body that breaks the contract: %v\n%s", op, resp.StatusCode, err, body)
+		c.t.Errorf("%s answered %d with a body that breaks the contract: %v\n%s", op, status, err, body)
 	}
-	return resp, nil
 }
 
 // checkProblem validates any problem document against the Problem schema, whatever
@@ -331,6 +342,75 @@ func TestContract(t *testing.T) {
 		}
 	}
 
+	// Provocations no operation is written for, sent to every operation the
+	// document lists, whatever it is: a body larger than the route takes
+	// (declared, and streamed without a length), a Content-Type that is not the
+	// operation's, an Accept the operation can't satisfy, and neither header.
+	// The recorder holds each answer to the document: a status the operation
+	// does not list, or an error that is not a problem document, fails the
+	// test below. So a route added to the document is provoked without anyone
+	// remembering to, and so is a status a library answers on its own.
+	provoked := 0
+	for path, item := range rec.doc.Paths.Map() {
+		concrete := strings.NewReplacer("{digest}", digest, "{id}", single.ID).Replace(path)
+		if strings.Contains(concrete, "{") {
+			t.Fatalf("%s has a path parameter the provocations don't fill in; add it", path)
+		}
+		for method, op := range item.Operations() {
+			provoked++
+			probe, err := http.NewRequest(method, h.srv.URL+concrete, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			limit := h.api.bodyLimit(probe)
+			wantTooLarge := http.StatusBadRequest
+			if op.Responses.Status(http.StatusRequestEntityTooLarge) != nil {
+				wantTooLarge = http.StatusRequestEntityTooLarge
+			}
+			name := method + " " + path
+
+			// Declared too large. The body itself is sent only where the server
+			// would wait for it before answering (net/http drains up to 256 KiB
+			// of an unread body first).
+			var status int
+			if limit+1 <= 128<<10 {
+				resp := h.do(method, concrete, dev, bytes.Repeat([]byte(" "), int(limit)+1), "Content-Type", "application/json")
+				_, _ = io.Copy(io.Discard, resp.Body)
+				status = resp.StatusCode
+			} else {
+				status = h.declaredOnly(rec, method, concrete, dev, limit+1)
+			}
+			if status != wantTooLarge {
+				t.Errorf("%s with a declared body of %d bytes (limit %d): %d, want %d", name, limit+1, limit, status, wantTooLarge)
+			}
+			// The same without a length, so it is found only while reading.
+			// The largest routes read a stream that ends at its first bad
+			// byte, so more than this would not be read anyway.
+			streamed := bytes.Repeat([]byte(" "), int(min(limit, manifestBody))+1)
+			resp := h.do(method, concrete, dev, io.MultiReader(bytes.NewReader(streamed)), "Content-Type", "application/json")
+			_, _ = io.Copy(io.Discard, resp.Body)
+
+			for _, hdr := range [][]string{
+				{"Content-Type", "text/plain", "Accept", "application/json, text/event-stream"},
+				{"Content-Type", "application/x-www-form-urlencoded"},
+				{"Content-Type", "application/json", "Accept", "text/html"},
+				{"Content-Type", "application/json", "Accept", "application/json"},
+				{"Content-Type", "application/json; charset=bogus", "Accept", "text/event-stream;q=0"},
+				{"Mcp-Protocol-Version", "1999-01-01", "Content-Type", "application/json", "Accept", "application/json, text/event-stream"},
+				{"Last-Event-ID", "x", "Content-Type", "application/json", "Accept", "application/json, text/event-stream"},
+				nil, // neither header
+			} {
+				for _, body := range []any{[]byte("{}"), []byte(`{"jsonrpc":"2.0","id":1,"method":"no/such"}`), nil} {
+					resp := h.do(method, concrete, dev, body, hdr...)
+					_, _ = io.Copy(io.Discard, resp.Body)
+				}
+			}
+		}
+	}
+	if provoked != len(every) {
+		t.Errorf("%d operations provoked, the document has %d", provoked, len(every))
+	}
+
 	// The caller-type header every operation reads is a declared parameter of
 	// each, except while it is a known gap.
 	var undeclared []string
@@ -358,6 +438,36 @@ func TestContract(t *testing.T) {
 	for _, k := range stale {
 		t.Errorf("%s is documented or no longer answered: remove it from knownContractGaps", k)
 	}
+}
+
+// declaredOnly sends a request that declares a body of length bytes and sends
+// none of it, and returns the status of the answer, which rec checks like any
+// other. It is for bodies too large to send: the API must refuse them from the
+// headers alone.
+func (h *harness) declaredOnly(rec *contractRecorder, method, path, token string, length int64) int {
+	h.t.Helper()
+	conn, err := net.Dial("tcp", h.srv.Listener.Addr().String())
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+	req, err := http.NewRequest(method, h.srv.URL+path, nil)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if _, err := fmt.Fprintf(conn, "%s %s HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
+		method, req.URL.RequestURI(), req.URL.Host, token, length); err != nil {
+		h.t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
+	if err != nil {
+		h.t.Fatalf("%s %s declaring %d bytes: no answer from the headers alone: %v", method, path, length, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	rec.check(req, resp.StatusCode, resp.Header, body)
+	return resp.StatusCode
 }
 
 // knownContractGaps are statuses the API answers that the contract does not
@@ -405,7 +515,9 @@ func TestContractGapsFailTheTest(t *testing.T) {
 	// declare is recorded as undocumented.
 	rec := newContractRecorder(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(http.StatusTeapot)
+		_, _ = w.Write([]byte(`{"title":"Teapot","status":418,"check":"internal"}`))
 	}))
 	t.Cleanup(srv.Close)
 	resp, err := (&http.Client{Transport: rec}).Get(srv.URL + "/v1/whoami")

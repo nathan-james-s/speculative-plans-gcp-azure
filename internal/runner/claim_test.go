@@ -187,6 +187,83 @@ func (f *flakyPuts) Put(ctx context.Context, key string, r io.Reader, ifAbsent b
 	return f.BlobStore.Put(ctx, key, r, ifAbsent)
 }
 
+// landedButErrored reports "connection reset" for every claim create. The
+// create numbered landOn (from 1) is written all the same, as when a create
+// succeeds and its answer is lost; the others write nothing.
+type landedButErrored struct {
+	iface.BlobStore
+	mu     sync.Mutex
+	landOn int
+	tries  int
+}
+
+func (l *landedButErrored) Put(ctx context.Context, key string, r io.Reader, ifAbsent bool) error {
+	l.mu.Lock()
+	l.tries++
+	land := l.tries == l.landOn
+	l.mu.Unlock()
+	if land {
+		if err := l.BlobStore.Put(ctx, key, r, ifAbsent); err != nil {
+			return err
+		}
+	}
+	return errors.New("connection reset")
+}
+
+// A create that was written although it reported an error is this process's
+// claim: the claim read back carries its nonce. Giving up instead would lose
+// the run, because every later runner finds a claim that is not its own.
+func TestClaimThatLandedButErroredIsOwned(t *testing.T) {
+	ctx := context.Background()
+	blobs := &landedButErrored{BlobStore: memory.NewBlobStore(), landOn: 1}
+	if err := newClaimer(blobs, model.ExecutorJob, "mine").Claim(ctx, claimRunID); err != nil {
+		t.Fatalf("err = %v, want the run owned: the claim in storage is this process's", err)
+	}
+	if blobs.tries != 1 {
+		t.Errorf("%d creates, want 1", blobs.tries)
+	}
+	// Another runner then loses, as for any claimed run.
+	if err := newClaimer(blobs.BlobStore, model.ExecutorWarm, "theirs").Claim(ctx, claimRunID); !errors.Is(err, ErrClaimTaken) {
+		t.Errorf("a second runner: err = %v, want ErrClaimTaken", err)
+	}
+	// A failed create that finds another runner's claim in place is a loss,
+	// not an unknown state.
+	if err := newClaimer(&landedButErrored{BlobStore: blobs.BlobStore}, model.ExecutorJob, "late").Claim(ctx, claimRunID); !errors.Is(err, ErrClaimTaken) {
+		t.Errorf("a failed create over another runner's claim: err = %v, want ErrClaimTaken", err)
+	}
+	// A failed create that wrote nothing stays unknown: not owned, not taken.
+	none := &landedButErrored{BlobStore: memory.NewBlobStore()}
+	if err := newClaimer(none, model.ExecutorJob, "mine").Claim(ctx, claimRunID); err == nil || errors.Is(err, ErrClaimTaken) {
+		t.Errorf("a create that wrote nothing: err = %v, want an error that is not ErrClaimTaken", err)
+	}
+	// So does one whose claim can't be read back.
+	boom := errors.New("storage unavailable")
+	unreadable := &spyBlobs{BlobStore: &landedButErrored{BlobStore: memory.NewBlobStore(), landOn: 1}, getErr: boom}
+	if err := newClaimer(unreadable, model.ExecutorJob, "mine").Claim(ctx, claimRunID); err == nil || errors.Is(err, ErrClaimTaken) {
+		t.Errorf("an unreadable claim: err = %v, want an error that is not ErrClaimTaken", err)
+	}
+}
+
+// A held run whose last claim attempt was written but reported an error is
+// this runner's: the message is deleted and the run executed here. Leaving
+// the message instead would lose the run (the next execution finds a claim
+// with another nonce, deletes the message, and runs nothing).
+func TestClaimHeldOwnsAClaimThatLandedOnTheLastAttempt(t *testing.T) {
+	ctx := context.Background()
+	blobs := &landedButErrored{BlobStore: memory.NewBlobStore(), landOn: claimAttempts}
+	deletes := 0
+	del := func(context.Context) error { deletes++; return nil }
+	if err := ClaimHeld(ctx, newClaimer(blobs, model.ExecutorJob, "first"), claimRunID, del, time.Millisecond, nil); err != nil {
+		t.Fatalf("err = %v, want the run owned", err)
+	}
+	if deletes != 1 || blobs.tries != claimAttempts {
+		t.Errorf("%d deletes, %d tries", deletes, blobs.tries)
+	}
+	if held, err := ReadClaim(ctx, blobs, "payments-dev", claimRunID); err != nil || held.Nonce != "first" {
+		t.Errorf("claim %+v, %v", held, err)
+	}
+}
+
 // A runner that holds a run's message deletes it once the run is claimed,
 // here or by another runner, and leaves it when the claim's state stays
 // unknown.

@@ -1,6 +1,6 @@
 # Phase 0 Research: Speculative Plan Platform
 
-Date: 2026-11-17; statuses brought up to the build on 2026-11-22. Sources: four research passes against current vendor docs, pricing data, the
+Date: 2026-11-17; statuses brought up to the build on 2026-11-22 and to the validation records on 2026-11-25. Sources: four research passes against current vendor docs, pricing data, the
 OpenTofu v1.13.9 source, and local experiments with tofu 1.13.9, terragrunt 1.2.2, conftest
 0.71.1, and gitleaks 8.30.1. "VL" = verified by local experiment. "Spike" = not yet verified
 against a real cloud account; listed again under [Spikes](#spikes).
@@ -146,7 +146,8 @@ Prices are list prices, mostly East US / us-central1, and are estimates.
   comment carried the import ID.
 - **Confirmed** (spike 9, docs/spikes/generate-config.md, local): OpenTofu writes `null` for
   write-only attributes, most of which are not marked sensitive; the runner turns sensitive
-  and write-only attributes into variable references.
+  and write-only attributes into variable references. On real deployments generate has run
+  with the built-in `terraform_data` only, not with `azurerm` or `google` resources.
 
 ### R12. Identity model: trusted OIDC issuers plus the platform's own assignments
 
@@ -180,8 +181,17 @@ Prices are list prices, mostly East US / us-central1, and are estimates.
   a way to make those calls from Terraform that works with both tools, or fall back to a
   documented script invoked by the module.
 - **Status** (spike 11, docs/spikes/agent-id.md): built in `modules/azure-agent-id` with the
-  `msgraph` provider, which works with both tools; the test tenant's deployer was refused
-  every Agent ID call, so no agent identity has been created on a real tenant.
+  `msgraph` provider. In the spike of 2026-11-21 the test tenant's deployer was refused
+  every Agent ID call, and the provider was shown with both tools on ordinary Graph types
+  only. Since then (docs/validation-azure.md): on 2026-11-23, with the nine Agent ID
+  permissions granted, an apply with OpenTofu created a blueprint, blueprint principal and
+  agent identity per workspace on a real tenant, each with a Microsoft 365 group as sponsor;
+  on 2026-11-24, with `AgentIdentityBlueprint.AddRemoveCreds.All` also granted, a token
+  issued to an agent identity was accepted by the Plan API as a cloud agent (plan and drift
+  in its workspace; another workspace and `generate` refused; audited). Still unproven:
+  the same with Terraform, a user as the deployer, and a full deployment with Agent ID on
+  destroyed in one pass (it took four; the fix was shown in one pass on a root with the
+  module's three objects).
 
 ### R14. GCP developer sign-in
 
@@ -273,8 +283,9 @@ Prices are list prices, mostly East US / us-central1, and are estimates.
 - **Rationale**: any egress control needs the custom VNet (about 22 USD a month idle), and a
   sidecar proxy isn't a boundary because containers in a job share a network namespace.
 - **Constitution**: decided under the owner's delegation, and recorded as a documented
-  exception in Principle III (version 1.1.0; since version 1.3.0 one of two, beside the GCP
-  minimal profile's).
+  exception in Principle III (version 1.1.0; since version 1.3.0 beside the GCP minimal
+  profile's; since version 1.4.0 one of four, two on the minimal profiles and two on the
+  hardened ones).
 
 ## GCP host
 
@@ -414,7 +425,9 @@ read of current docs. Items marked Spike need confirming.
 - **Decision**: deduplicated uploads live under `content/` and are API-only. The API writes
   each run's bundle to `ws/<workspace>/runs/<id>/`. Runner blob access is scoped to
   `ws/<workspace>/` (ABAC prefix condition on Azure, managed folder on GCP) and is
-  create-only for output.
+  create-only for output. On GCP the read role is on the
+  `ws/<workspace>/` managed folder and create is a bucket-level grant with a condition that
+  admits only `ws/<workspace>/runs/<one segment>/out/`.
 - **Rationale**: a shared content store let any runner read another team's code.
 
 ### R30. Audit and access logging
@@ -459,7 +472,8 @@ read of current docs. Items marked Spike need confirming.
 
 - **Decision**: the API stays public with in-app authentication, bounded by a maximum instance
   count and request size limits, with authentication before any expensive work. Custom network
-  on GCP, never the default one, with denied egress logged. The Azure hardened proxy VM has no
+  on GCP, never the default one, with denied egress visible in the subnets' VPC Flow Logs
+  (firewall rules logging does not support Direct VPC egress). The Azure hardened proxy VM has no
   public IP, no SSH, and automatic patching. Tags on everything that can carry them, a
   subscription budget and a log ingestion cap where the host allows them (Azure), a documented
   remote backend, and a recommendation to run the platform in its
@@ -472,9 +486,24 @@ read of current docs. Items marked Spike need confirming.
 
 These must be proven on real accounts before the features that depend on them. Each becomes an
 early task and then a conformance or integration test. There are thirteen. Each one's record
-is in docs/spikes/; all were run, and the results are in the research items above. Spike 11
-(Agent ID) could not create anything: the test tenant refused every call. Spikes 8 and 9
-were run locally, since they need no cloud.
+is in docs/spikes/; all were run, and the results are in the research items above. Three
+were not finished by the spike itself:
+
+- Spike 11 (Agent ID) could not create anything on 2026-11-21: the test tenant refused
+  every call. The objects were created on a real tenant on 2026-11-23 and an agent token
+  was accepted on 2026-11-24, with OpenTofu only (R13).
+- Spike 8 (refresh-only drift) had a local half, run offline, and a cloud half of five
+  items. The real deployments have since covered items 1 and 5 on both hosts and item 2 in
+  part (an out-of-band change reported; a deleted resource not tried). Not covered: item 3,
+  a sensitive attribute changed out of band, and item 4, a drift check of state in the
+  other cloud (docs/spikes/refresh-only.md).
+- Spike 9 (generated configuration) was run locally with `terraform_data` and
+  `hashicorp/random`. Generate has since run end to end on real deployments of both hosts,
+  with `terraform_data` only; what `azurerm` and `google` return on import for sensitive
+  and write-only attributes, and whether such imports need more read actions, are still
+  open (docs/spikes/generate-config.md).
+
+What is still open is listed in spec.md, [Accepted gaps](spec.md#accepted-gaps).
 
 1. Read-only plan with `-lock=false` on both backends, with and without existing state (R8).
 2. Azure managed identity → GCP federation from a Container Apps job (R25).

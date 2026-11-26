@@ -275,3 +275,81 @@ run "the_same_extra_action_is_allowed_where_no_scope_contains_the_platform" {
     error_message = "the extra action is granted, and there is no custom reader"
   }
 }
+
+# --- The shape of a read scope -------------------------------------------------
+#
+# The checks above compare a scope with the platform's subscription and resource
+# group. Only a subscription or a resource group can be compared that way, so
+# the module refuses every other shape itself, whatever its caller checked.
+
+# A management group contains the platform's subscription, and is equal to
+# neither it nor the platform's resource group: it would get built-in Reader.
+run "a_management_group_is_refused" {
+  command = plan
+  variables {
+    config = {
+      state_locations = [{ backend = "azurerm", account = "state", container = "tfstate", prefix = "team-a/" }]
+      read_scopes     = ["/providers/Microsoft.Management/managementGroups/platform"]
+    }
+  }
+  expect_failures = [var.config]
+}
+
+run "the_root_scope_is_refused" {
+  command = plan
+  variables {
+    config = {
+      state_locations = [{ backend = "azurerm", account = "state", container = "tfstate", prefix = "team-a/" }]
+      read_scopes     = ["/"]
+    }
+  }
+  expect_failures = [var.config]
+}
+
+# The audit workspace itself: inside the platform's resource group, and not
+# equal to it.
+run "a_resource_inside_the_platform_resource_group_is_refused" {
+  command = plan
+  variables {
+    config = {
+      state_locations = [{ backend = "azurerm", account = "state", container = "tfstate", prefix = "team-a/" }]
+      read_scopes     = ["/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-specplan/providers/Microsoft.OperationalInsights/workspaces/log-specplan-audit"]
+    }
+  }
+  expect_failures = [var.config]
+}
+
+# A trailing slash would make the platform's resource group differ from itself.
+run "the_platform_resource_group_with_a_trailing_slash_is_refused" {
+  command = plan
+  variables {
+    config = {
+      state_locations = [{ backend = "azurerm", account = "state", container = "tfstate", prefix = "team-a/" }]
+      read_scopes     = ["/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-specplan/"]
+    }
+  }
+  expect_failures = [var.config]
+}
+
+# 36 characters of hexadecimal digits and hyphens that are not a GUID.
+run "a_subscription_that_is_not_a_guid_is_refused" {
+  command = plan
+  variables {
+    config = {
+      state_locations = [{ backend = "azurerm", account = "state", container = "tfstate", prefix = "team-a/" }]
+      read_scopes     = ["------------------------------------"]
+    }
+  }
+  expect_failures = [var.config]
+}
+
+run "a_malformed_subscription_path_is_refused" {
+  command = plan
+  variables {
+    config = {
+      state_locations = [{ backend = "azurerm", account = "state", container = "tfstate", prefix = "team-a/" }]
+      read_scopes     = ["/subscriptions/0000000000000000000000000000-0000000/resourceGroups/rg-payments"]
+    }
+  }
+  expect_failures = [var.config]
+}

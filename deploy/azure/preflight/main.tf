@@ -1,4 +1,4 @@
-# Preflight (T057): fail at plan time, naming the missing right, instead of
+# Preflight: fail at plan time, naming the missing right, instead of
 # failing halfway through an apply. Two checks:
 #
 # 1. Azure RBAC. The subscription's effective-permissions API lists the actions
@@ -257,7 +257,7 @@ check "user_deployer_can_register_apps" {
 }
 
 # This subscription allows a limited number of Container Apps environments
-# (one in a new subscription, spike T040). Warn early if one already exists.
+# (one in a new subscription). Warn early if one already exists.
 data "azapi_resource_list" "environments" {
   type                   = "Microsoft.App/managedEnvironments@2024-03-01"
   parent_id              = "/subscriptions/${var.subscription_id}"

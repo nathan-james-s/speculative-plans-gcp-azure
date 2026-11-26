@@ -416,6 +416,9 @@ func TestPolicyResults(t *testing.T) {
 // and every plan runs with -lock=false -input=false.
 func TestToolEnvironmentIsLockedDown(t *testing.T) {
 	f := newFixture(t)
+	// With a plan policy, so that conftest is one of the tools.
+	f.cfg.PolicyDir = t.TempDir()
+	must(t, os.WriteFile(filepath.Join(f.cfg.PolicyDir, "p.rego"), []byte("package main\n"), 0o600))
 	if _, err := f.run(); err != nil {
 		t.Fatal(err)
 	}
@@ -423,6 +426,7 @@ func TestToolEnvironmentIsLockedDown(t *testing.T) {
 	if len(cmds) == 0 {
 		t.Fatal("no commands")
 	}
+	policyRuns := 0
 	for _, c := range cmds {
 		env := map[string]string{}
 		for _, kv := range c.Env {
@@ -434,11 +438,20 @@ func TestToolEnvironmentIsLockedDown(t *testing.T) {
 				t.Errorf("%s %v got %s", c.Path, c.Args, k)
 			}
 		}
-		if strings.Contains(c.Path, "conftest") {
-			continue
-		}
+		// Every tool, conftest included: none runs as the runner's own user.
 		if !c.Untrusted {
 			t.Errorf("%s %v is not marked to run as the tool user", c.Path, c.Args)
+		}
+		if c.Path == f.cfg.Tools.Conftest {
+			// conftest gets only PATH and a HOME, and both its HOME and its
+			// working directory are the runner's scratch directory, which no
+			// tool can write: not the bundle, and not the other tools' HOME.
+			policyRuns++
+			scratch := filepath.Join(f.cfg.WorkDir, "scratch")
+			if c.Dir != scratch || !slices.Equal(c.Env, []string{"PATH=/usr/bin:/bin", "HOME=" + scratch}) {
+				t.Errorf("conftest ran in %s with %v, want the scratch directory and only PATH and HOME there", c.Dir, c.Env)
+			}
+			continue
 		}
 		if env["TG_TF_PATH"] == "/evil" || env["HOME"] == "" || !strings.HasPrefix(env["HOME"], f.cfg.WorkDir) {
 			t.Errorf("bad lockdown env for %v: %v", c.Args, env)
@@ -462,6 +475,9 @@ func TestToolEnvironmentIsLockedDown(t *testing.T) {
 		if sub(c) == "render" && env["TF_VAR_api_token"] != "" {
 			t.Errorf("render ran with credentials loaded")
 		}
+	}
+	if policyRuns == 0 {
+		t.Error("conftest did not run, so the policy step was not covered")
 	}
 	cfgFile := ""
 	for _, kv := range cmds[0].Env {

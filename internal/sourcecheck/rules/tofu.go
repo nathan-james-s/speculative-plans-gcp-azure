@@ -524,6 +524,11 @@ func (t *tofuCheck) dataRules(typ string, line int, attrs []*Attr) {
 	switch typ {
 	case "external":
 		t.add(line, TFDataExternal, `data "external" runs a program; remove it`)
+	case "local_command":
+		// hashicorp/local 2.6.0 and later: reading it runs command, with the
+		// environment of the OpenTofu process. Nothing in the catalog allows it:
+		// approving the provider approves what its other types do.
+		t.add(line, TFDataLocalCommand, `data "local_command" runs a program; remove it`)
 	case "terraform_remote_state":
 		t.add(line, TFRemoteState, "terraform_remote_state reads another configuration's state; pass values in with variables or a dependency instead")
 	case "http":

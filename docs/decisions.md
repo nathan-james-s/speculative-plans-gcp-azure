@@ -225,6 +225,20 @@ same way on both profiles.
 - **How to change it.** On Azure, `api_allowed_cidrs` limits client addresses at no extra
   cost. GCP has no free equivalent for Cloud Run, so there is no setting there.
 
+### The limit before authentication is per IPv4 address and per IPv6 /64
+
+- **Default.** The limit before authentication, and the budget of audit records for
+  unauthenticated requests, key on the client's IPv4 address or on the /64 network of its
+  IPv6 address. The API keeps at most 100,000 such keys per instance; when the table is full
+  it drops the tenth used longest ago, and never refuses a new client for lack of room.
+- **Why.** One IPv6 customer usually holds a whole /64, so a limit per address is no limit
+  for them. Refusing new keys when the table is full would let anyone who fills it lock every
+  new client out.
+- **Cost or risk.** Clients that share a /64 share a limit. A sender with 100,000 or more
+  distinct networks can push other clients' counters out of the table and so reset them; the
+  limit after authentication, per caller, is not affected.
+- **How to change it.** Not configurable.
+
 ### The client address comes from a set number of proxy hops
 
 - **Default.** The per-address limit before authentication keys on the client address, which
@@ -567,6 +581,33 @@ same way on both profiles.
   or comparison on a path; and an expression with more than 64 combinations of undecidable
   arms.
 - **How to change it.** Not configurable. Write such values as literals or inputs.
+
+### A parent-folder search that leaves the bundle is refused
+
+- **Default.** `find_in_parent_folders(name, fallback)` has a known value only when the
+  nearest match is a file inside the bundle. When nothing in the bundle matches, the call is
+  refused where it is written, whatever the fallback is. A match that is a directory, or a
+  directory holding both `terragrunt.hcl` and `terragrunt.hcl.json` when no name is given, is
+  refused too.
+- **Why.** Real Terragrunt keeps searching above the bundle, up to the file system root, and
+  uses the fallback only if nothing is found anywhere. A name such as `etc/hosts` with a
+  harmless fallback would pass a check that trusted the fallback, and then read a file of the
+  runner into the plan's inputs.
+- **Cost or risk.** The idiom of an optional parent file with a default
+  (`find_in_parent_folders("env.hcl", "default.hcl")` where `env.hcl` may be absent) is
+  refused, and so is a search that ends at a directory.
+- **How to change it.** Not configurable. Commit the optional file, or name the file by a
+  path inside the repository.
+
+### A data source that runs a program is refused
+
+- **Default.** `data "external"` and `data "local_command"` (the `hashicorp/local` provider,
+  from 2.6.0) are refused in submitted and generated code. Neither an approved provider nor
+  `catalog.data_source_allowlist` permits them.
+- **Why.** Both run an executable while the configuration is evaluated, with the runner's
+  environment.
+- **Cost or risk.** Configurations that shell out during a plan cannot be planned here.
+- **How to change it.** Not configurable.
 
 ### The state location is the same for every command
 

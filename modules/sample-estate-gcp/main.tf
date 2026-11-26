@@ -1,4 +1,4 @@
-# The GCP sample estate (T054): a state bucket shared by two workspaces under
+# The GCP sample estate: a state bucket shared by two workspaces under
 # different prefixes, a stand-in apply identity that plays the adopter's CI/CD,
 # and, with conformance = true, the conformance suite's test callers. The units
 # themselves are in examples/sample-estate/gcp; they are applied by the stand-in

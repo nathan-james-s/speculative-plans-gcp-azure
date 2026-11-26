@@ -62,6 +62,73 @@ run "platform_bucket_accepts_identity_based_access_only" {
   }
 }
 
+# --- Grants: the complete set -----------------------------------------------------
+#
+# The API's identity holds two grants, and the sweep trigger's identity none.
+# The first run reads the module's own .tf files, so a grant added in a new
+# resource fails until it is listed here; the second pins each grant.
+
+run "the_module_declares_these_grants_and_no_others" {
+  command = plan
+  assert {
+    condition = toset(flatten([for f in fileset(path.module, "*.tf") : [
+      for m in regexall("(?m)^\\s*resource\\s+\"([^\"]+)\"\\s+\"([^\"]+)\"", file("${path.module}/${f}")) :
+      "${m[0]}.${m[1]}" if can(regex("iam|acl|access_control", m[0]))
+      ]])) == toset([
+      # The API's identity: its records database, and the platform bucket's objects.
+      "google_project_iam_member.api_records",
+      "google_storage_bucket_iam_member.api_objects",
+      # The platform bucket's legacy reader roles, with the API as only member.
+      "google_storage_bucket_iam_binding.legacy_bucket_reader",
+      "google_storage_bucket_iam_binding.legacy_object_reader",
+      # Not grants: Editor taken from the default compute service account, and
+      # the Data Access audit log settings.
+      "google_project_iam_member_remove.default_compute_editor",
+      "google_project_iam_audit_config.data_access",
+    ])
+    error_message = "modules/gcp-platform declares a resource that grants access (an IAM member, binding, policy, custom role, or ACL) that this test does not list, or one listed here is gone. The API's identity holds roles/datastore.user on its own database and roles/storage.objectUser on the platform bucket, and the sweep trigger's identity holds nothing. If the new grant is intended, add it here and pin it in the next run. Declared: ${join(", ", sort(flatten([for f in fileset(path.module, "*.tf") : [for m in regexall("(?m)^\\s*resource\\s+\"([^\"]+)\"\\s+\"([^\"]+)\"", file("${path.module}/${f}")) : "${m[0]}.${m[1]}" if can(regex("iam|acl|access_control", m[0]))]])))}"
+  }
+  assert {
+    condition = length(flatten([for f in fileset(path.module, "*.tf") :
+    regexall("(?m)^\\s*module\\s+\"([^\"]+)\"", file("${path.module}/${f}"))])) == 0 && length(fileset(path.module, "*.tf.json")) == 0
+    error_message = "modules/gcp-platform calls a module or has a .tf.json file: a grant made there is one the scan above does not read."
+  }
+}
+
+run "the_api_identity_holds_exactly_two_roles" {
+  command = apply
+  assert {
+    condition = (google_project_iam_member.api_records.role == "roles/datastore.user" &&
+      google_project_iam_member.api_records.project == "example-project" &&
+    google_project_iam_member.api_records.member == google_service_account.api.member)
+    error_message = "the API reads and writes records as roles/datastore.user, and holds no other project role"
+  }
+  assert {
+    condition = (one(google_project_iam_member.api_records.condition).expression == "resource.name == \"${google_firestore_database.records.id}\"" &&
+    one(google_project_iam_member.api_records.condition).title == "specplan-records-only")
+    error_message = "the API's Firestore role is conditioned on its own database: ${one(google_project_iam_member.api_records.condition).expression}"
+  }
+  assert {
+    condition = (google_storage_bucket_iam_member.api_objects.role == "roles/storage.objectUser" &&
+      google_storage_bucket_iam_member.api_objects.bucket == google_storage_bucket.platform.name &&
+      google_storage_bucket_iam_member.api_objects.member == google_service_account.api.member &&
+    length(google_storage_bucket_iam_member.api_objects.condition) == 0)
+    error_message = "the API holds exactly roles/storage.objectUser on the platform bucket (objects only: no bucket settings, no IAM changes), not ${google_storage_bucket_iam_member.api_objects.role}"
+  }
+  assert {
+    condition = (google_storage_bucket_iam_binding.legacy_bucket_reader.role == "roles/storage.legacyBucketReader" &&
+      google_storage_bucket_iam_binding.legacy_object_reader.role == "roles/storage.legacyObjectReader" &&
+      google_storage_bucket_iam_binding.legacy_bucket_reader.bucket == google_storage_bucket.platform.name &&
+    google_storage_bucket_iam_binding.legacy_object_reader.bucket == google_storage_bucket.platform.name)
+    error_message = "the two authoritative bindings are the platform bucket's legacy reader roles, and no other role"
+  }
+  assert {
+    condition = (one(google_project_iam_member_remove.default_compute_editor).role == "roles/editor" &&
+    one(google_project_iam_member_remove.default_compute_editor).member == "serviceAccount:123456789012-compute@developer.gserviceaccount.com")
+    error_message = "the removal takes roles/editor from the default compute service account, and nothing from anyone else"
+  }
+}
+
 # The evidence that callers never read state or secrets (FR-051): admin reads,
 # data reads, and data writes, for storage, secrets, and the record store, with
 # no exempted member.
@@ -266,6 +333,19 @@ run "protected_audit_data_survives_destroy" {
   assert {
     condition     = length(terraform_data.audit_protection) == 1
     error_message = "a marker with prevent_destroy refuses destroy at plan time"
+  }
+  # prevent_destroy is not in a plan, and neither tool's test command can
+  # expect the refusal it causes: plan_options takes mode = normal or
+  # refresh-only (no destroy), expect_failures does not catch the error a plan
+  # that removes the marker raises, and a test that applied the marker could
+  # not clean up after itself. So the
+  # setting is read from the source: the marker's lifecycle block holds
+  # prevent_destroy = true and nothing else.
+  assert {
+    condition = length(regexall(
+      "resource \"terraform_data\" \"audit_protection\" \\{[^}]*triggers_replace = \\{[^}]*\\}\\s*lifecycle \\{\\s*prevent_destroy\\s*=\\s*true\\s*\\}\\s*\\}",
+    file("${path.module}/audit_protection.tf"))) == 1
+    error_message = "terraform_data.audit_protection in audit_protection.tf must keep lifecycle { prevent_destroy = true }: without it nothing refuses a destroy at plan time, and a destroy deletes everything but the three protected resources."
   }
   assert {
     condition = (

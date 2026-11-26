@@ -42,7 +42,11 @@ when it ends.
 | not testable | The attempt needs something this deployment or the suite does not have; the row says what. | no |
 | skipped | The test does not apply to this host or profile; the row says why. | no |
 
-A refusal counts as held only when access control refused the request. An attempt that
+A refusal counts as held only when access control refused the request. A refusal by the
+store's network rules (a firewall, a private endpoint, a service perimeter) says nothing about
+the identity's permissions, so the row says which control refused and the attempt is
+inconclusive. So is an attempt whose preparation by the operator (reading the object to
+overwrite, getting the attacker's token) failed: no attack was sent. An attempt that
 access control allowed but the cloud refused for a reason that binds every caller (an
 append to a block blob, refused because of the object's type) is held, and its row says
 that access control allowed it.

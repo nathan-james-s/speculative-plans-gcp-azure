@@ -14,6 +14,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -628,7 +631,9 @@ func mustJSON(v any) string {
 	return string(b)
 }
 
-// Leaks returns the names of the forms of secret found in text.
+// Leaks returns the names of the forms of secret found in text: each of
+// SecretForms, and the secret spelled out one character at a time
+// (charSeparated).
 func Leaks(text, secret string) []string {
 	var found []string
 	for name, form := range SecretForms(secret) {
@@ -636,5 +641,125 @@ func Leaks(text, secret string) []string {
 			found = append(found, name)
 		}
 	}
+	if charSeparated(text, secret) {
+		found = append(found, "char-separated")
+	}
+	sort.Strings(found)
 	return found
+}
+
+// charGap is what may stand between two characters of a secret that was
+// split into characters (split("", secret)) and printed: as a plan prints a
+// list of strings (quote, comma, newline, indentation, the + or - or ~ of a
+// change, quote), as JSON does (","), escaped inside another JSON string
+// (\",\"), or joined by any one separator. At least one character, so the
+// plain form is not this one.
+const charGap = `(?:[\s"',+\-~\\:;|/_.]|\\n){1,80}`
+
+// charSeparated reports whether text holds secret one character at a time, in
+// order, with only separators between the characters. A secret shorter than
+// six characters is not looked for: its characters, in order, are too likely
+// in ordinary output.
+func charSeparated(text, secret string) bool {
+	chars := []rune(secret)
+	if len(chars) < 6 {
+		return false
+	}
+	var b strings.Builder
+	for i, c := range chars {
+		if i > 0 {
+			b.WriteString(charGap)
+		}
+		b.WriteString(regexp.QuoteMeta(string(c)))
+	}
+	re, err := regexp.Compile(b.String())
+	if err != nil {
+		return false
+	}
+	return re.MatchString(text)
+}
+
+// rawPlanKeys are the top-level members of OpenTofu's JSON plan
+// representation (`tofu show -json <planfile>`) that carry values: none of
+// them is a member of anything the platform stores (internal/model, the
+// summary, the policy report).
+var rawPlanKeys = []string{"planned_values", "resource_changes", "resource_drift", "output_changes", "prior_state", "format_version"}
+
+// RawPlanData looks for OpenTofu's JSON plan representation anywhere in a
+// stored object: at its top level, in any member or array element below it,
+// and in any string that itself holds JSON (a chunk's body is a string). It
+// returns where each plan member was found ("body.resource_changes"), sorted.
+// An object that is not JSON holds none.
+func RawPlanData(data []byte) []string {
+	var v any
+	if json.Unmarshal(data, &v) != nil {
+		return nil
+	}
+	found := map[string]bool{}
+	rawPlanWalk(v, "", 0, found)
+	out := make([]string, 0, len(found))
+	for k := range found {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func rawPlanWalk(v any, path string, depth int, found map[string]bool) {
+	if depth > 64 {
+		return
+	}
+	join := func(k string) string {
+		if path == "" {
+			return k
+		}
+		return path + "." + k
+	}
+	switch t := v.(type) {
+	case map[string]any:
+		for k, child := range t {
+			if slices.Contains(rawPlanKeys, k) {
+				found[join(k)] = true
+			}
+			rawPlanWalk(child, join(k), depth+1, found)
+		}
+	case []any:
+		for _, child := range t {
+			rawPlanWalk(child, join("[]"), depth+1, found)
+		}
+	case string:
+		// JSON inside a string: a chunk body, or a plan stored as text. It may
+		// sit after other text (a log line), so every '{' that starts a JSON
+		// value is tried.
+		for i := 0; i < len(t); i++ {
+			if t[i] != '{' {
+				continue
+			}
+			var inner any
+			dec := json.NewDecoder(strings.NewReader(t[i:]))
+			if dec.Decode(&inner) != nil {
+				continue
+			}
+			rawPlanWalk(inner, path, depth+1, found)
+			i += int(dec.InputOffset()) - 1
+		}
+	}
+}
+
+// AllChunkKinds is every kind of output chunk a run can write
+// (internal/model/run.go; TestAllChunkKindsMatchesTheModel keeps the two the
+// same). A redaction test must see each one, or it has not tested it.
+var AllChunkKinds = []model.ChunkKind{
+	model.ChunkProgress, model.ChunkPlanText, model.ChunkSummary, model.ChunkGenerated, model.ChunkPolicy, model.ChunkStatus,
+}
+
+// MissingChunkKinds returns the kinds of AllChunkKinds that seen lacks.
+func MissingChunkKinds(seen map[model.ChunkKind]bool) []model.ChunkKind {
+	var missing []model.ChunkKind
+	for _, k := range AllChunkKinds {
+		if !seen[k] {
+			missing = append(missing, k)
+		}
+	}
+	return missing
 }

@@ -146,6 +146,19 @@ resource "google_storage_bucket" "platform" {
 # projectEditor and projectOwner. Project viewers must not read run inputs or
 # output (docs/spikes/gcp-readonly-plan.md), so the reader roles are made
 # authoritative with only the API as a member.
+#
+# The two legacy owner roles (roles/storage.legacyBucketOwner and
+# legacyObjectOwner, held by projectEditor and projectOwner) are left as Google
+# creates them. roles/owner itself has no storage.objects.*,
+# storage.managedFolders.* or storage.buckets.get, update, getIamPolicy or
+# setIamPolicy permission (Google's "IAM roles for Cloud Storage", basic
+# roles): a deployer who is project Owner and nothing more reaches the bucket's
+# policy, its managed folders and its objects (the plan policy archive, and
+# emptying the bucket on destroy) only through those two bindings. Emptying
+# them would lock the deployer out of the bucket this module manages. So the
+# project's Owners and Editors can read run inputs and output; the module takes
+# Editor from the default compute service account above, and the Data Access
+# logs below record every read.
 resource "google_storage_bucket_iam_binding" "legacy_bucket_reader" {
   bucket  = google_storage_bucket.platform.name
   role    = "roles/storage.legacyBucketReader"

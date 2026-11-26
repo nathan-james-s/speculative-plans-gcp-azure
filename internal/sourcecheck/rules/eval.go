@@ -342,10 +342,101 @@ func plainVerbs(f string) bool {
 	return true
 }
 
-// findInParentFolders searches the bundle only, starting at the parent of the
-// unit's directory, as Terragrunt does. A name that is not found inside the bundle
-// is an error, so the value is unknown and the path is denied. A name computed from
-// a path function is unknown: the search would inspect the root's text.
+// findResult is how a find_in_parent_folders search ended.
+type findResult int
+
+const (
+	// findFile: the nearest match is a file in the bundle. Terragrunt finds the
+	// same file, because it looks in the same directories in the same order.
+	findFile findResult = iota
+	// findMiss: nothing in the bundle matches. Terragrunt does not stop at the
+	// bundle root: it goes on to the directories above it, up to the filesystem
+	// root, and returns the fallback only when nothing there matches either. What
+	// is above the bundle is the runner's filesystem, which the check cannot see.
+	findMiss
+	// findDir: the nearest match is a directory. Terragrunt returns a directory
+	// like a file (and read_terragrunt_config then reads the terragrunt.hcl inside
+	// it); the check does not follow that.
+	findDir
+	// findAmbiguous: no name was given and a directory holds both terragrunt.hcl
+	// and terragrunt.hcl.json.
+	findAmbiguous
+	// findToolDir: the name goes through a directory tools create while they run
+	// (.git, .terraform, .terragrunt-cache), so what is there is not in the bundle.
+	findToolDir
+)
+
+// hasDir reports whether rel is a directory of the bundle. A bundle carries
+// files only, so its directories are exactly the parents of its files.
+func (b *bundle) hasDir(rel string) bool {
+	if b.dirs == nil {
+		b.dirs = map[string]bool{".": true}
+		for f := range b.files {
+			for d := path.Dir(f); !b.dirs[d]; d = path.Dir(d) {
+				b.dirs[d] = true
+			}
+		}
+	}
+	return b.dirs[rel]
+}
+
+// searchParents models find_in_parent_folders: it looks for name in each
+// directory above the unit's, nearest first, and stops at the bundle root. An
+// empty name is the default one: Terragrunt then looks for terragrunt.hcl or
+// terragrunt.hcl.json. Only findFile comes with a path, which is relative to the
+// bundle.
+//
+// A search that leaves the bundle never comes back into it (a name can only climb
+// further out as the search goes up), so everything after the first candidate
+// outside the bundle is the runner's filesystem: a miss.
+func (s *scope) searchParents(name string) (string, findResult) {
+	for _, seg := range strings.Split(name, "/") {
+		if _, tool := ToolDir(seg); tool {
+			return "", findToolDir
+		}
+	}
+	names := []string{name}
+	if name == "" {
+		names = []string{"terragrunt.hcl", "terragrunt.hcl.json"}
+	}
+	dir, ok := s.b.rel(s.tgDir)
+	if !ok {
+		return "", findMiss
+	}
+	for dir != "." {
+		dir = path.Dir(dir)
+		found, hits := "", 0
+		for _, n := range names {
+			r, ok := s.b.rel(s.b.virt(path.Join(dir, n)))
+			if !ok {
+				return "", findMiss
+			}
+			if s.b.hasDir(r) {
+				return "", findDir
+			}
+			if _, isFile := s.b.files[r]; isFile {
+				found = r
+				hits++
+			}
+		}
+		switch hits {
+		case 0:
+		case 1:
+			return found, findFile
+		default:
+			return "", findAmbiguous
+		}
+	}
+	return "", findMiss
+}
+
+// findInParentFolders answers find_in_parent_folders from the bundle only (see
+// searchParents). The value is known only when the nearest match is a file in the
+// bundle. Anything else is unknown, with or without a fallback: where the bundle
+// has no match, Terragrunt searches the directories above the bundle before it
+// uses the fallback, so the fallback is not what the call is sure to return. A
+// name computed from a path function is unknown too: the search would inspect the
+// root's text.
 func (s *scope) findInParentFolders() function.Function {
 	return function.New(&function.Spec{
 		Params:   []function.Parameter{},
@@ -357,31 +448,18 @@ func (s *scope) findInParentFolders() function.Function {
 					return cty.UnknownVal(cty.String), nil
 				}
 			}
-			name := "terragrunt.hcl"
-			if len(args) > 0 {
-				name = args[0].AsString()
-			}
 			if len(args) > 2 {
 				return cty.NilVal, errUnknown
 			}
-			start, ok := s.b.rel(s.tgDir)
-			if !ok {
+			name := ""
+			if len(args) > 0 {
+				name = args[0].AsString()
+			}
+			r, res := s.searchParents(name)
+			if res != findFile {
 				return cty.NilVal, errUnknown
 			}
-			dir := start
-			for dir != "." {
-				dir = path.Dir(dir)
-				candidate := path.Clean(path.Join(dir, name))
-				// Files only: Terragrunt skips a directory of the same name and
-				// keeps searching, possibly past the bundle root.
-				if r, ok := s.b.rel(s.b.virt(candidate)); ok && s.b.files[r] != nil {
-					return cty.StringVal(s.b.virt(r)).Mark(pathMark), nil
-				}
-			}
-			if len(args) == 2 {
-				return args[1], nil
-			}
-			return cty.NilVal, errUnknown
+			return cty.StringVal(s.b.virt(r)).Mark(pathMark), nil
 		},
 	})
 }

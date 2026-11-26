@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -93,10 +94,13 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		}()
 
 		addr := s.clientAddr(r)
-		if !s.ipRate.Allow(addr) {
+		// One limit, and one share of the untrusted-audit budget, per network:
+		// see rateKey. The log lines name the address itself.
+		network := rateKey(addr)
+		if !s.ipRate.Allow(network) {
 			// Nothing about the caller is known yet: audited within the
 			// untrusted-request budget, like a failed authentication.
-			stored := s.auditUntrusted(r.Context(), "addr:"+addr, model.AuditRecord{
+			stored := s.auditUntrusted(r.Context(), "addr:"+network, model.AuditRecord{
 				Action: model.AuditRefused, Decision: string(apierr.CheckRateLimit), Status: model.StatusRejected,
 			})
 			s.log.WarnContext(r.Context(), "request refused by the per-address limit", "method", r.Method, "path", r.URL.Path,
@@ -114,11 +118,14 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		if err != nil {
 			// Audited without anything from the presented token, not even its
 			// claimed issuer: none of it is verified, and the token is a credential.
-			stored := s.auditUntrusted(r.Context(), "addr:"+addr, model.AuditRecord{
+			stored := s.auditUntrusted(r.Context(), "addr:"+network, model.AuditRecord{
 				Action: model.AuditRefused, Decision: string(apierr.CheckAuthentication), Status: model.StatusRejected,
 			})
+			// The reason is a fixed word (authReason), never the error's text:
+			// the validation library quotes values it read from the refused
+			// token, and nothing in a refused token is verified.
 			s.log.WarnContext(r.Context(), "authentication failed", "method", r.Method, "path", r.URL.Path,
-				"reason", err.Error(), "client", addr, "refused_unauthenticated", true,
+				"reason", authReason(err), "client", addr, "refused_unauthenticated", true,
 				"decision", string(apierr.CheckAuthentication), "audit_stored", stored)
 			s.problem(rw, r, apierr.New(apierr.CheckAuthentication, "Authentication required",
 				"Send a valid bearer token from a trusted issuer. Sign in again with `iac login`."))
@@ -160,6 +167,12 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		limit := s.bodyLimit(r)
 		if r.ContentLength > limit {
 			p := tooLarge(limit)
+			if !takesBody(r) {
+				// The contract lists 413 only where a body is expected. No
+				// handler of these operations reads a body, so one of unknown
+				// length is never looked at and needs no answer.
+				p = invalid("This operation takes no request body, and the one sent is larger than the API ignores.")
+			}
 			s.auditRefusal(r, caller, p)
 			s.problem(rw, r, p)
 			return
@@ -214,16 +227,65 @@ func bodyError(err error) error {
 	return err
 }
 
+// takesBody reports whether a request's method is one whose operations read a
+// body. Every GET operation in the contract takes none.
+func takesBody(r *http.Request) bool {
+	return r.Method != http.MethodGet && r.Method != http.MethodHead
+}
+
+// headerError is a request refused for its Authorization header, before any
+// token is looked at. Its text is fixed.
+type headerError string
+
+func (e headerError) Error() string { return string(e) }
+
+const (
+	errNoAuthorization = headerError("missing_or_repeated_authorization_header")
+	errNotBearer       = headerError("not_a_bearer_token")
+)
+
 func (s *Server) authenticate(r *http.Request) (auth.Identity, error) {
 	h := r.Header.Values("Authorization")
 	if len(h) != 1 {
-		return auth.Identity{}, errors.New("missing or repeated Authorization header")
+		return auth.Identity{}, errNoAuthorization
 	}
 	scheme, token, ok := strings.Cut(h[0], " ")
 	if !ok || !strings.EqualFold(scheme, "Bearer") {
-		return auth.Identity{}, errors.New("not a bearer token")
+		return auth.Identity{}, errNotBearer
 	}
 	return s.verifier.Verify(r.Context(), strings.TrimSpace(token))
+}
+
+// authReason is what the log says about a failed authentication: one of a
+// fixed set of words, so nothing from the request or its token reaches the log
+// through an error message.
+func authReason(err error) string {
+	var he headerError
+	if errors.As(err, &he) {
+		return string(he)
+	}
+	return auth.Reason(err)
+}
+
+// rateKey is the key of the pre-authentication limit for a client address. An
+// IPv4 address is its own key. An IPv6 address is keyed by its /64: a network
+// hands a single subscriber at least that much, so a limit per address would
+// give one client 2^64 limits (and as many buckets to fill the limiter with).
+// Anything that is not an address is its own key.
+func rateKey(addr string) string {
+	ip, err := netip.ParseAddr(addr)
+	if err != nil {
+		return addr
+	}
+	ip = ip.Unmap().WithZone("")
+	if ip.Is4() {
+		return ip.String()
+	}
+	p, err := ip.Prefix(64)
+	if err != nil {
+		return addr
+	}
+	return p.String()
 }
 
 // clientAddr is the address the pre-authentication limit is keyed on.

@@ -24,6 +24,12 @@ Every commit since the freeze that touches a frozen path, oldest first. "Why" is
 the commit message and the diff. Merge commits are listed when the merge itself changed a
 frozen file.
 
+**About the commit hashes.** The freeze commit and every hash in the table below belong to
+the history from before the repository was published. The published history starts from a
+single squashed commit, so none of these hashes exists in it; the pre-publication history
+is kept privately, outside the repository. Changes made after publication are listed
+[at the end](#after-publication), by pull request.
+
 | Date | Commit | File | What changed, and why |
 |---|---|---|---|
 | 2026-11-17 | `b448ca9` | `internal/sourcecheck/api.go` | The body of `Check` filled in with the real source check; the signature is unchanged. The stub was meant to be filled in this way. |
@@ -75,5 +81,21 @@ frozen file.
 | 2026-11-24 | `998f481` | `contracts/deploy-variables.md` | GCP hardened: while `protect_audit_data` is on, a `prevent_destroy` marker refuses `destroy` at plan time, where it used to delete everything else first. From the live run of 2026-11-24. |
 | 2026-11-24 | `e4e22bd` | `contracts/deploy-variables.md` | `workspaces.<name>.warm_runner_size` on GCP, 1 vCPU and 1 GiB by default; the job keeps 2 vCPU and 4 GiB. The owner's decision. |
 
-To bring this list up to date: `git log --reverse 3d849f1..HEAD -- <the frozen paths>`, and
-for each merge commit in the output, `git diff <merge>^1 <merge> -- <the frozen paths>`.
+The table above was brought up to date in the pre-publication history with
+`git log --reverse 3d849f1..HEAD -- <the frozen paths>`, and for each merge commit in the
+output, `git diff <merge>^1 <merge> -- <the frozen paths>`. That command does not work in
+the published repository, where `3d849f1` does not exist. There, list the changes since
+publication with `git log --reverse <the first published commit>..HEAD -- <the frozen paths>`
+and add each to the section below with its pull request.
+
+## After publication
+
+Changes to frozen paths since the repository was published, oldest first. Each names its
+pull request once it has one. Unlike the changes in the table above, these were approved by
+the owner before they were made.
+
+| Date | Commit or pull request | File | What changed, and why | Asked by |
+|---|---|---|---|---|
+| 2026-11-25 | uncommitted, 2026-11-25 | `contracts/deploy-variables.md` | The `enable_agent_id` row said "Not yet run on a real tenant". It now says what docs/validation-azure.md records: the objects created on 2026-11-23 and an agent identity's token accepted by the Plan API on 2026-11-24, with OpenTofu; a full deployment with it on destroyed in one pass still unproven. Text only; no variable changed. | The owner, as part of the audit remediation |
+| 2026-11-25 | uncommitted, 2026-11-25 | `contracts/cloud-interfaces.md` | The contract suite's path corrected from `internal/cloud/iface` (`contracttest`) to `internal/cloud/iface/contracttest/`. Text only. | The owner, as part of the audit remediation |
+| 2026-11-25 | uncommitted, 2026-11-25 | `internal/cloud/iface/contracttest/` | `contracttest.go`: three subtests added inside `RecordStore` (a conditional delete is atomic under concurrency; a conditional delete never removes a concurrent update; a scan has no repeats or gaps while the kind changes), and a section in the package comment mapping each row of the behaviour table that an in-process suite cannot exercise to the test that does. No exported signature and no existing subtest changed; `iface.go` untouched. | The owner, as part of the audit remediation |

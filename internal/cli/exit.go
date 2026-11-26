@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 )
@@ -57,4 +58,28 @@ func codeOf(err error) int {
 		return ae.ExitCode()
 	}
 	return ExitError
+}
+
+// interruption turns the error of a command that was interrupted into exit
+// code 130, for every command (contracts/cli-mcp.md). ctx is the command's
+// context, which is cancelled by SIGINT and by nothing else.
+//
+// An interrupt surfaces in many shapes: a cancelled request, a subprocess
+// that was killed or took the signal itself, a wait that was cut short, and
+// some of those are reported as usage errors by the step that saw them. So
+// once the context is cancelled, any failure is the interruption, except an
+// outcome that was already complete: one the command has reported itself
+// (the exit code of finished runs, or the interruption of a followed run,
+// which also says how to attach), an answer the API gave, and a local check
+// that denied the code. A command that succeeded keeps its exit code.
+func (a *App) interruption(ctx context.Context, cmd string, err error) error {
+	if err == nil || ctx.Err() == nil {
+		return err
+	}
+	var ae *APIError
+	if errors.Is(err, errSilent) || errors.As(err, &ae) || codeOf(err) == ExitDenied {
+		return err
+	}
+	fmt.Fprintf(a.Stderr, "iac %s: interrupted\n", cmd)
+	return withCode(ExitInterrupted, errSilent)
 }

@@ -202,6 +202,8 @@ func TestUnpackPolicyArchiveRefusals(t *testing.T) {
 		"file too large":    tarGz(t, tarEntry{name: "big.rego", body: strings.Repeat("#", 65)}),
 		"total too large":   tarGz(t, tarEntry{name: "a.rego", body: strings.Repeat("#", 60)}, tarEntry{name: "b.rego", body: strings.Repeat("#", 60)}),
 		"too many entries":  tarGz(t, rego("a.rego"), tarEntry{name: "d1/", typeflag: tar.TypeDir}, tarEntry{name: "d2/", typeflag: tar.TypeDir}, tarEntry{name: "d3/", typeflag: tar.TypeDir}),
+		"repeated root":     tarGz(t, tarEntry{name: "./", typeflag: tar.TypeDir}, rego("a.rego"), tarEntry{name: "./", typeflag: tar.TypeDir}),
+		"only roots":        tarGz(t, tarEntry{name: "./", typeflag: tar.TypeDir}, tarEntry{name: ".", typeflag: tar.TypeDir}),
 		"git directory":     tarGz(t, rego(".git/hooks.rego")),
 		"control character": tarGz(t, rego("a\x01.rego")),
 		"not gzip":          []byte("package main\n"),
@@ -454,4 +456,22 @@ func TestPolicyArchiveMessagesHoldNoDetail(t *testing.T) {
 	if !strings.Contains(logs.String(), digest(good)) {
 		t.Fatalf("the log lacks the archive's actual digest:\n%s", logs.String())
 	}
+}
+
+// A repeated root entry is counted against the entry limit: with the limit
+// used up, it is refused as one entry too many, not passed over.
+func TestRepeatedPolicyArchiveRootEntriesAreCounted(t *testing.T) {
+	root := tarEntry{name: "./", typeflag: tar.TypeDir}
+	archive := tarGz(t, root, tarEntry{name: "a.rego", body: "package main\n"}, root)
+	lim := BundleLimits{MaxFileBytes: 64, MaxTotalBytes: 100, MaxFiles: 1}
+	err := unpackPolicyArchive(bytes.NewReader(archive), filepath.Join(t.TempDir(), "policy"), lim)
+	if err == nil {
+		t.Fatal("accepted: the repeated root entry was not counted")
+	}
+	if !errors.Is(err, errArchiveInvalid) || !strings.Contains(policyProblemDetail(err), "more than 1 entries") {
+		t.Fatalf("err = %v (%s), want the repeated root counted against the entry limit", err, policyProblemDetail(err))
+	}
+	// One root entry is still free.
+	one := tarGz(t, root, tarEntry{name: "a.rego", body: "package main\n"})
+	must(t, unpackPolicyArchive(bytes.NewReader(one), filepath.Join(t.TempDir(), "policy"), lim))
 }

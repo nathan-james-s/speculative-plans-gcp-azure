@@ -2,15 +2,21 @@ package runner
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/cloud/iface"
+	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/cloud/memory"
 	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/model"
+	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/testtools"
 )
 
 // policyDirStates builds each directory state the policy step must handle and
@@ -150,5 +156,163 @@ func TestPolicyNotConfigured(t *testing.T) {
 	}
 	if got.Status != model.StatusSucceeded || got.PolicyResult != "" || len(f.chunksOf(model.ChunkPolicy)) != 0 {
 		t.Fatalf("no policy configured: %+v", got)
+	}
+}
+
+// fakeConftest writes a stand-in for conftest that reads the plan data from
+// stdin and reports, as policy warnings: its user, the names of its
+// environment variables, its HOME and working directory, whether it could
+// read the policy's files, and whether it could create a file in the policy
+// directory, in its working directory, and in its HOME.
+func fakeConftest(t *testing.T, dir string) string {
+	t.Helper()
+	testtools.Require(t, "sh")
+	path := filepath.Join(dir, "conftest")
+	script := `#!/bin/sh
+policy=
+while [ $# -gt 0 ]; do
+  if [ "$1" = "--policy" ]; then policy=$2; fi
+  shift
+done
+cat > /dev/null
+can_write() { if ( : > "$1/planted.rego" ) 2>/dev/null; then echo yes; else echo no; fi; }
+readable=no
+if [ -n "$(find "$policy" -name '*.rego' -type f 2>/dev/null)" ] &&
+   find "$policy" -name '*.rego' -type f -exec cat {} + >/dev/null 2>&1; then readable=yes; fi
+names=$(env | cut -d= -f1 | sort | tr '\n' ' ')
+printf '[{"filename":"-","namespace":"main","warnings":['
+printf '{"msg":"uid=%s"},' "$(id -u)"
+printf '{"msg":"env=%s"},' "$names"
+printf '{"msg":"home=%s"},' "$HOME"
+printf '{"msg":"cwd=%s"},' "$(pwd -P)"
+printf '{"msg":"policy_readable=%s"},' "$readable"
+printf '{"msg":"policy_writable=%s"},' "$(can_write "$policy")"
+printf '{"msg":"cwd_writable=%s"},' "$(can_write .)"
+printf '{"msg":"home_writable=%s"}' "$(can_write "$HOME")"
+printf ']}]'
+`
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil { // #nosec G306 -- a test executable
+		t.Fatal(err)
+	}
+	return path
+}
+
+// policyWithProduction evaluates a plan policy with the production wiring
+// (Production) and a real process in place of conftest, started the way
+// production starts it, and returns what that process reported. The policy is
+// the image's kind of directory (the runner's own files) or, with archive, a
+// policy archive the runner fetches and unpacks itself.
+func policyWithProduction(t *testing.T, base string, user *ToolUser, archive bool) map[string]string {
+	t.Helper()
+	work := filepath.Join(base, "work")
+	must(t, os.Mkdir(work, 0o755)) // #nosec G301 -- the tool user must enter it
+	bin := filepath.Join(base, "bin")
+	must(t, os.Mkdir(bin, 0o755)) // #nosec G301 -- as above
+	ctx := context.Background()
+	blobs := memory.NewBlobStore()
+	s := Settings{Locations: testLocations, Timeout: time.Minute, ToolUser: user, Tools: Tools{Tofu: "/nonexistent/tofu",
+		Terragrunt: "/nonexistent/terragrunt", Conftest: fakeConftest(t, bin), Gitleaks: "/nonexistent/gitleaks"}}
+	if archive {
+		data := goodArchive(t)
+		must(t, blobs.Put(ctx, testArchiveKey, bytes.NewReader(data), true))
+		s.PolicyArchive = &PolicyArchive{Key: testArchiveKey, SHA256: digest(data)}
+	} else {
+		// As the image holds it: the runner's own directory, readable by all.
+		s.PolicyDir = filepath.Join(base, "policy")
+		must(t, os.Mkdir(s.PolicyDir, 0o755))                                                           // #nosec G301 -- as above
+		must(t, os.WriteFile(filepath.Join(s.PolicyDir, "plan.rego"), []byte("package main\n"), 0o644)) // #nosec G306 -- as above
+	}
+	cfg, deps := Production(iface.Host{Blobs: blobs, Identity: memory.NewRunnerIdentity(testRef)}, s, model.ApprovedCatalog{},
+		testWS, testRunID, work, []string{"SECRET_OF_RUNNER=x", "HTTPS_PROXY=http://proxy:3128"}, nil)
+	p := &pipeline{cfg: cfg, deps: deps, log: slog.New(slog.DiscardHandler), proc: deps.Proc}
+	if st := p.prepare(); st != nil {
+		t.Fatalf("prepare: %+v", st)
+	}
+	if st := p.checkPolicy(ctx); st != nil || !p.policy.on {
+		t.Fatalf("the policy is not evaluated: %+v, %+v", st, p.policy)
+	}
+	rep, err := p.evaluatePolicy(ctx, []byte(`{"resource_changes":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{"scratch": p.scratch}
+	for _, m := range rep.Messages {
+		k, v, _ := strings.Cut(strings.TrimPrefix(m, "warn: "), "=")
+		got[k] = v
+	}
+	return got
+}
+
+// assertPolicyProcess checks what every conftest process must see, whoever it
+// runs as: only PATH and HOME (and what the shell sets itself), its HOME and
+// working directory the runner's scratch directory, and a policy it can read.
+func assertPolicyProcess(t *testing.T, got map[string]string) {
+	t.Helper()
+	for _, name := range strings.Fields(got["env"]) {
+		switch name {
+		case "PATH", "HOME", "PWD", "OLDPWD", "SHLVL", "_":
+		default:
+			t.Errorf("conftest saw the variable %s", name)
+		}
+	}
+	scratch, err := filepath.EvalSymlinks(got["scratch"])
+	must(t, err)
+	if got["home"] != got["scratch"] || got["cwd"] != scratch {
+		t.Errorf("conftest ran in %q with HOME %q, want the scratch directory %q for both", got["cwd"], got["home"], scratch)
+	}
+	if got["policy_readable"] != "yes" {
+		t.Errorf("conftest could not read the policy: %v", got)
+	}
+}
+
+// With the production wiring and a real process, conftest sees only its own
+// environment and can read the policy, from a directory or an archive.
+// Without a tool user (a runner that is not root) it runs as the runner's own
+// user.
+func TestPolicyRealProcessEnvironment(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("covered as root by TestPolicyRunsAsToolUserAsRoot")
+	}
+	for name, archive := range map[string]bool{"directory": false, "archive": true} {
+		t.Run(name, func(t *testing.T) {
+			got := policyWithProduction(t, t.TempDir(), nil, archive)
+			if got["uid"] != strconv.Itoa(os.Getuid()) {
+				t.Errorf("uid %s, want the runner's own %d", got["uid"], os.Getuid())
+			}
+			assertPolicyProcess(t, got)
+		})
+	}
+}
+
+// As root, as the runner image runs, conftest runs as the tool user, never as
+// root: it reads plan data derived from submitted code. The tool user can
+// read the policy (the image's directory, or an archive the runner unpacked)
+// but can't change it, and can't write the directory it runs in or its HOME,
+// so nothing there can change what the policy decides. It needs root, so it
+// is skipped elsewhere; `make test-root` runs it in a root container.
+func TestPolicyRunsAsToolUserAsRoot(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root: the runner image runs the runner as root and the tools as the tool user")
+	}
+	for name, archive := range map[string]bool{"directory": false, "archive": true} {
+		t.Run(name, func(t *testing.T) {
+			base, err := os.MkdirTemp("", "specplan-root-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(base) })
+			must(t, os.Chmod(base, 0o755)) // #nosec G302 -- test directory the tool user must enter
+			const toolUID = 65534
+			got := policyWithProduction(t, base, &ToolUser{UID: toolUID, GID: toolUID}, archive)
+			if got["uid"] != strconv.Itoa(toolUID) {
+				t.Fatalf("conftest ran as uid %s, want the tool user %d", got["uid"], toolUID)
+			}
+			assertPolicyProcess(t, got)
+			for _, k := range []string{"policy_writable", "cwd_writable", "home_writable"} {
+				if got[k] != "no" {
+					t.Errorf("%s=%s: the tool user must not be able to write there", k, got[k])
+				}
+			}
+		})
 	}
 }

@@ -352,7 +352,8 @@ With `image_mirror`, Artifact Registry storage is added (no fixed charge; see
   only in the read scopes, so they would grant nothing.
 - `azure_state` is refused on the minimal profile, whose runners can't reach Entra or
   Blob Storage, and `azure_state.client_ids` may name only workspaces with `azurerm`
-  state.
+  state. A state location's own `subscription_id` is refused: every `azurerm` state
+  account is in `azure_state.subscription_id`, so the value would be ignored.
 - **Destroy can't finish at once.** Cloud Run keeps a `serverless-ipv4-*` address
   reserved in the runner subnet after the jobs are deleted, and it can't be deleted
   by hand; until Google releases it, deleting the subnet fails with

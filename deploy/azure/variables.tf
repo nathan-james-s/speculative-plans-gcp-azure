@@ -4,8 +4,8 @@ variable "subscription_id" {
   description = "The subscription to deploy into."
   type        = string
   validation {
-    condition     = can(regex("^[0-9a-fA-F-]{36}$", var.subscription_id))
-    error_message = "subscription_id must be a subscription GUID."
+    condition     = can(regex("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$", var.subscription_id))
+    error_message = "subscription_id must be a subscription GUID (8-4-4-4-12 hexadecimal digits)."
   }
 }
 
@@ -13,8 +13,8 @@ variable "tenant_id" {
   description = "The Entra tenant of the subscription."
   type        = string
   validation {
-    condition     = can(regex("^[0-9a-fA-F-]{36}$", var.tenant_id))
-    error_message = "tenant_id must be a tenant GUID."
+    condition     = can(regex("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$", var.tenant_id))
+    error_message = "tenant_id must be a tenant GUID (8-4-4-4-12 hexadecimal digits)."
   }
 }
 
@@ -177,9 +177,9 @@ variable "workspaces" {
   }
   validation {
     condition = alltrue(flatten([for w in values(var.workspaces) : [for s in w.read_scopes :
-      can(regex("^[0-9a-fA-F-]{36}$", s)) || can(regex("^/subscriptions/[0-9a-fA-F-]{36}(/resourceGroups/[^/]+)?$", s))
+      can(regex("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$", s)) || can(regex("^/subscriptions/[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}(/resourceGroups/[^/]+)?$", s))
     ]]))
-    error_message = "workspaces: read_scopes must be subscription IDs or /subscriptions/<id>[/resourceGroups/<name>] scopes."
+    error_message = "workspaces: read_scopes must be subscription IDs (GUIDs) or /subscriptions/<id>[/resourceGroups/<name>] scopes."
   }
   # extra_read_actions are checked in main.tf (terraform_data.unsupported) by
   # modules/read-actions, the rule the permission drift check also applies.
@@ -418,7 +418,7 @@ variable "image_registry" {
   validation {
     condition = var.image_registry == null || (
       can(regex("^[a-z0-9]+\\.azurecr\\.[a-z.]+$", var.image_registry.server)) &&
-      can(regex("(?i)^/subscriptions/[0-9a-f-]{36}/resourceGroups/[^/]+/providers/Microsoft\\.ContainerRegistry/registries/[a-z0-9]+$", var.image_registry.id))
+      can(regex("(?i)^/subscriptions/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/resourceGroups/[^/]+/providers/Microsoft\\.ContainerRegistry/registries/[a-z0-9]+$", var.image_registry.id))
     )
     error_message = "image_registry: server is the registry's login server (<name>.azurecr.io) and id its resource ID."
   }

@@ -106,8 +106,10 @@ func TestRejectsBadTokens(t *testing.T) {
 		"missing principal": with("oid", nil),
 		"tampered payload":  tampered,
 		"alg none":          noneHeader + "." + parts[1] + ".",
-		"alg HS256":         hsHeader + "." + parts[1] + "." + parts[2],
-		"unknown key":       is.Sign(t, good(), unpublished),
+		// Only the header is swapped here; a real HMAC keyed with the published
+		// key is in TestAlgorithmConfusionWithThePublishedKey.
+		"HS256 header on the RS256 signature": hsHeader + "." + parts[1] + "." + parts[2],
+		"unknown key":                         is.Sign(t, good(), unpublished),
 		"untrusted issuer": func() string {
 			c := other.Claims(aud, "s")
 			c["oid"] = "abc"

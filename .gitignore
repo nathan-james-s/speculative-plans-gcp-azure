@@ -74,6 +74,7 @@ coverage.out
 # Provider lock files differ between OpenTofu and Terraform; neither is committed.
 /deploy/**/.terraform.lock.hcl
 /modules/**/.terraform.lock.hcl
+/examples/**/.terraform.lock.hcl
 
 # Machine-local notes (cloud account details); never committed.
 CLAUDE.local.md

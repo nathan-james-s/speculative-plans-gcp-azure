@@ -158,8 +158,26 @@ func TestCorpusDenied(t *testing.T) {
 	}
 }
 
-// TestCorpusFilesystem covers the file-level items git cannot hold.
+// TestCorpusFilesystem covers the file-level items that are not stored as
+// fixture directories: symbolic links, hard links, special files, a .git
+// directory, and path names a checkout may refuse.
+//
+// git can store a symbolic link, but the corpus cannot carry one to everything
+// that reads it. The conformance suite sends every fixture directory through the
+// API: its copy step reads each entry as a file, so it would follow a link and
+// upload whatever the link points at on the machine running the suite, and the
+// upload format takes regular files only (internal/bundle refuses a link when it
+// packs and again when it unpacks, which its own tests cover). A checkout with
+// core.symlinks off would also turn the link into a text file. git cannot store
+// the others at all: a hard link, a fifo, or a directory named .git.
+//
+// So each case is built here, and expected.txt lists it in a comment, which this
+// test keeps in step.
 func TestCorpusFilesystem(t *testing.T) {
+	listed, err := os.ReadFile(filepath.Join(corpus, "denied", "expected.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	outside := t.TempDir()
 	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("s3cr3t\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -204,7 +222,6 @@ func TestCorpusFilesystem(t *testing.T) {
 			}
 			mustWrite(t, filepath.Join(d, "terragrunt.hcl"), "inputs = {}\n")
 		}},
-		// git will not track a directory that contains .git, so this is built here.
 		{"git-dir", rules.FileToolDir, func(t *testing.T, root string) {
 			mustWrite(t, filepath.Join(root, ".git", "config"), "[core]\n\tfsmonitor = id\n")
 		}},
@@ -216,6 +233,9 @@ func TestCorpusFilesystem(t *testing.T) {
 		}},
 	}
 	for _, tc := range cases {
+		if line := "\n#   " + tc.name + " " + tc.rule + "\n"; !strings.Contains(string(listed), line) {
+			t.Errorf("expected.txt does not list the built case %q", strings.TrimSpace(line))
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			mustWrite(t, filepath.Join(root, "ok.tf"), "locals {}\n")

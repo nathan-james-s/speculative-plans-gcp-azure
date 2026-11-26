@@ -152,6 +152,10 @@ variable "workspaces" {
       prefix    = optional(string, "")
       account   = optional(string, "")
       container = optional(string, "")
+      # Not available on this host: declared only so that setting it is refused
+      # with a clear error (validation.tf) rather than silently dropped. All of
+      # a deployment's azurerm state is in azure_state.subscription_id.
+      subscription_id = optional(string, "")
     }))
     read_scopes             = optional(list(string), [])
     developers              = optional(list(string), [])

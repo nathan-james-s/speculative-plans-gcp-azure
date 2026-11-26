@@ -55,6 +55,21 @@ variable "config" {
     ])
     error_message = "config.state_locations: an azurerm location needs a valid account and container, and its prefix is empty or ends in \"/\", with no leading \"/\", \"..\", quotes, or backslashes."
   }
+  # A read scope is a subscription or a resource group, nothing else, whoever
+  # calls this module (deploy/azure checks the same). main.tf decides between
+  # built-in Reader and the role without the platform's data by comparing each
+  # scope with the platform's subscription and resource group, and that
+  # comparison is only complete for these two shapes: a management group or the
+  # root scope contains the platform's resource group, and a resource inside it
+  # (a Log Analytics workspace, say) is part of it, yet neither is equal to
+  # either, so each would get built-in Reader over the platform's logs.
+  validation {
+    condition = alltrue([for s in var.config.read_scopes :
+      can(regex("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$", s)) ||
+      can(regex("(?i)^/subscriptions/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(/resourceGroups/[^/]+)?$", s))
+    ])
+    error_message = "config.read_scopes: each is a subscription (its GUID, or /subscriptions/<GUID>) or a resource group (/subscriptions/<GUID>/resourceGroups/<name>). A management group, the root scope, or a single resource is refused: none of them can be compared with the platform's own resource group, whose logs a plan identity must not read."
+  }
   validation {
     condition = alltrue(flatten([for i, a in var.config.state_locations : [
       for j, b in var.config.state_locations :

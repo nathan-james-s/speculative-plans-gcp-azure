@@ -1,5 +1,21 @@
 # Each line: fixture directory, then the rule that must reject it.
-# Fixtures that git cannot hold (symlinks, hard links, special files, a .git directory) are built by the test.
+#
+# The file-level cases below are not directories here. TestCorpusFilesystem
+# (internal/sourcecheck/corpus_test.go) builds each one and requires its rule.
+# git cannot store a hard link, a fifo, or a .git directory. It can store a
+# symbolic link, but whatever sends these fixtures as a bundle cannot carry one:
+# a bundle holds regular files only, and copying a fixture would follow the link.
+#   symlink-file file.symlink
+#   symlink-tf-file file.symlink
+#   symlink-dir file.symlink
+#   symlink-dangling file.symlink
+#   hardlink file.hardlink
+#   fifo file.special
+#   path-chars file.path_chars
+#   git-dir file.tool_dir
+#   git-dir-nested file.tool_dir
+#   path-chars-dollar file.path_chars
+#
 file-encoding file.encoding
 file-gitleaks-toml file.gitleaks
 file-gitleaksignore file.gitleaks
@@ -238,3 +254,10 @@ tg-generate-backend-command backend.non_literal
 tg-generate-backend-disable backend.non_literal
 tg-include-terraform-command path.not_static
 tg-source-terraform-command path.not_static
+tg-eval-oracle-find-in-parents-fallback-file path.outside_bundle
+tg-eval-oracle-find-in-parents-fallback-read-config path.outside_bundle
+tg-eval-oracle-find-in-parents-fallback-include path.outside_bundle
+tg-eval-oracle-find-in-parents-directory path.target
+tf-data-local-command tf.data_local_command
+tf-data-local-command-json tf.data_local_command
+tg-generate-data-local-command tf.data_local_command

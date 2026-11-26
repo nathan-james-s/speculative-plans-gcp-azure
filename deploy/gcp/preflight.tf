@@ -1,4 +1,4 @@
-# Preflight (T057): fail at plan time, naming what is missing, before anything is
+# Preflight: fail at plan time, naming what is missing, before anything is
 # created. Everything here is a read the deployer needs anyway.
 #
 # - Reading the project and its IAM policy needs the Cloud Resource Manager API

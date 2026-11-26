@@ -155,15 +155,17 @@ func fetchPolicyArchive(ctx context.Context, blobs iface.BlobStore, a PolicyArch
 // links or devices, each file and the whole within the size limits, and every
 // entry counted against the entry limit. Beyond them, only directories and
 // .rego files are accepted, and a pax global header (which `git archive`
-// writes) is skipped. Files are written readable by the tool user, which runs
-// conftest, and owned by the runner, so no tool can change them.
+// writes) is skipped. conftest runs as the tool user (evaluatePolicy), so
+// directories and files are created readable by everyone; they stay owned by
+// the runner, which never hands this directory to the tool user, so no tool
+// can change them (TestPolicyRunsAsToolUserAsRoot).
 func unpackPolicyArchive(r io.Reader, dst string, lim BundleLimits) error {
 	zr, err := gzip.NewReader(r)
 	if err != nil {
 		return archiveErr(errArchiveInvalid, "not gzip-compressed: %v", err)
 	}
 	defer zr.Close()
-	if err := os.Mkdir(dst, 0o755); err != nil { // #nosec G301 -- conftest runs as the tool user and reads it
+	if err := os.Mkdir(dst, 0o755); err != nil { // #nosec G301 -- conftest, run as the tool user, reads it; only the runner can write it
 		return fmt.Errorf("creating the policy directory: %w", err)
 	}
 	// Every write goes through an os.Root, so on top of cleanEntry's checks
@@ -177,6 +179,7 @@ func unpackPolicyArchive(r io.Reader, dst string, lim BundleLimits) error {
 	seen := map[string]bool{}
 	var total int64
 	entries := 0
+	sawRoot := false
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -185,11 +188,17 @@ func unpackPolicyArchive(r io.Reader, dst string, lim BundleLimits) error {
 		if err != nil {
 			return archiveErr(errArchiveInvalid, "not a valid tar archive: %v", err)
 		}
-		if h.Typeflag == tar.TypeDir && (h.Name == "./" || h.Name == ".") {
-			continue // the archive's own root, as `tar -C dir .` writes it
+		isRoot := isArchiveRoot(h)
+		if isRoot && !sawRoot {
+			// The archive's own root, as `tar -C dir .` writes it, once.
+			sawRoot = true
+			continue
 		}
 		if entries++; entries > lim.MaxFiles {
 			return archiveErr(errArchiveInvalid, "more than %d entries", lim.MaxFiles)
+		}
+		if isRoot {
+			return archiveErr(errArchiveInvalid, "the root directory is listed more than once")
 		}
 		if h.Typeflag == tar.TypeXGlobalHeader {
 			continue

@@ -14,20 +14,23 @@ package e2e
 //	SPECPLAN_E2E_AZURE_REGISTRY  {"server": "<name>.azurecr.io", "id": "<resource ID>"} when the images are private
 //	SPECPLAN_E2E_AZURE_LOCATION  default eastus
 //	SPECPLAN_E2E_AZURE_WORKDIR   keep state and outputs here between invocations
-//	SPECPLAN_E2E_AZURE_PHASES    any of apply,smoke,destroy (default all three)
+//	SPECPLAN_E2E_AZURE_PHASES    any of apply,smoke,offboard,destroy (default all four)
 //
 // With a work directory and phases, one deployment can be applied, used by the
 // conformance suite (whose environment variables the apply phase prints), and
-// destroyed later. State stays in the work directory, never in the repository.
+// destroyed later. The offboard phase removes the primary workspace (US5
+// scenario 5), so run the conformance suite before it, or leave it out. State stays in the work directory, never in the repository.
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -56,12 +59,15 @@ func TestAzureDeployApplySmokeDestroy(t *testing.T) {
 		t.Skip("set SPECPLAN_E2E_AZURE=1 and the deployer's ARM_* variables to deploy to Azure")
 	}
 	d := newAzureDeploy(t)
-	phases := strings.Split(envOr("SPECPLAN_E2E_AZURE_PHASES", "apply,smoke,destroy"), ",")
+	phases := strings.Split(envOr("SPECPLAN_E2E_AZURE_PHASES", "apply,smoke,offboard,destroy"), ",")
 	if slices.Contains(phases, "apply") {
 		d.apply()
 	}
 	if slices.Contains(phases, "smoke") {
 		d.smoke()
+	}
+	if slices.Contains(phases, "offboard") {
+		d.offboard()
 	}
 	if slices.Contains(phases, "destroy") {
 		d.destroy()
@@ -425,6 +431,122 @@ func (d *azureDeploy) smoke() {
 	t.Logf("smoke plan of %s: exit %d in %s", conformance.UnitFresh, r.Code, time.Since(start).Round(time.Second))
 	if r.Code != 2 || !strings.Contains(r.Stdout, "terraform_data.queue will be created") {
 		t.Fatalf("smoke plan: exit %d\n%s\n%s", r.Code, r.Stdout, r.Stderr)
+	}
+}
+
+// offboardedAzure is the workspace the offboard phase removes: the estate's
+// primary workspace, whose developer is the conformance suite's Caller.
+const offboardedAzure = "payments-dev"
+
+// offboard removes the primary workspace with an apply, as an admin would, and
+// checks US5 scenario 5 on this host: its developer's plan of one of its units
+// is refused, and its plan identity no longer exists. A plan of the same unit
+// just before is the control.
+func (d *azureDeploy) offboard() {
+	t := d.t
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
+	defer cancel()
+	t.Setenv("SPECPLAN_AZURE_DEPLOY_OUTPUTS", filepath.Join(d.work, "deploy-outputs.json"))
+	t.Setenv("SPECPLAN_AZURE_ESTATE_OUTPUTS", filepath.Join(d.work, "estate-outputs.json"))
+	t.Setenv("SPECPLAN_AZURE_ESTATE_LIVE", filepath.Join("..", "..", "examples", "sample-estate", "azure", "live"))
+	h, err := conformance.NewAzureHost(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := h.Close(context.WithoutCancel(ctx)); err != nil {
+			t.Errorf("cleaning up the offboard test: %v", err)
+		}
+	}()
+	s, err := conformance.NewSuite(h, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := s.CLIRepo("offboard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit := repo + "/" + conformance.UnitFresh
+	if r, err := s.CLI(ctx, conformance.Caller, nil, "plan", unit); err != nil || r.Code != 2 {
+		t.Fatalf("control: plan of %s while %s is onboarded: exit %d, %v\n%s\n%s", conformance.UnitFresh, offboardedAzure, r.Code, err, r.Stdout, r.Stderr)
+	}
+
+	var outs struct {
+		WorkspaceIdentities struct {
+			Value map[string]struct {
+				PrincipalID string `json:"principal_id"`
+			} `json:"value"`
+		} `json:"workspace_identities"`
+	}
+	data, err := os.ReadFile(filepath.Join(d.work, "deploy-outputs.json")) // #nosec G304 -- the test's work directory
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &outs); err != nil {
+		t.Fatal(err)
+	}
+	principal := outs.WorkspaceIdentities.Value[offboardedAzure].PrincipalID
+	if principal == "" {
+		t.Fatalf("workspace_identities has no principal for %s", offboardedAzure)
+	}
+
+	// The platform's variables without the workspace.
+	var vars map[string]json.RawMessage
+	data, err = os.ReadFile(filepath.Join(d.work, "platform.tfvars.json")) // #nosec G304 -- the test's work directory
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &vars); err != nil {
+		t.Fatal(err)
+	}
+	var workspaces map[string]json.RawMessage
+	if err := json.Unmarshal(vars["workspaces"], &workspaces); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := workspaces[offboardedAzure]; !ok {
+		t.Fatalf("the platform has no workspace %s to offboard", offboardedAzure)
+	}
+	delete(workspaces, offboardedAzure)
+	vars["workspaces"], _ = json.Marshal(workspaces)
+	offVars := d.writeJSON("platform-offboarded.tfvars.json", vars)
+	start := time.Now()
+	d.run(platformRoot, "apply", "-input=false", "-no-color", "-auto-approve", "-var-file="+offVars)
+	t.Logf("%s offboarded in %s", offboardedAzure, time.Since(start).Round(time.Second))
+
+	// The API sees an apply within its registry cache's lifetime.
+	var r conformance.CLIResult
+	for deadline := time.Now().Add(3 * time.Minute); ; {
+		r, err = s.CLI(ctx, conformance.Caller, nil, "plan", unit)
+		if err != nil || (r.Code != 0 && r.Code != 2) || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(15 * time.Second)
+	}
+	switch {
+	case err != nil && regexp.MustCompile(`AADSTS501051\b|AADSTS50105\b`).MatchString(err.Error()):
+		t.Logf("after offboarding, the identity provider refuses the developer a token: %v", err)
+	case err != nil:
+		t.Errorf("plan after offboarding could not be made: %v", err)
+	case !offboardedRefusal(r.Code, r.Stdout+r.Stderr):
+		t.Errorf("plan of %s after %s was removed: exit %d, want a refusal\n%s\n%s", conformance.UnitFresh, offboardedAzure, r.Code, r.Stdout, r.Stderr)
+	}
+
+	// The plan identity is gone. Entra removes a managed identity's service
+	// principal shortly after the identity itself.
+	for deadline := time.Now().Add(10 * time.Minute); ; {
+		var sp struct {
+			ID string `json:"id"`
+		}
+		err := d.rest.Do(ctx, http.MethodGet, permcheck.GraphEndpoint+"/servicePrincipals/"+principal+"?$select=id", nil, &sp)
+		var re *permcheck.RESTError
+		if errors.As(err, &re) && re.Status == http.StatusNotFound {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("the plan identity of %s (principal %s) still exists after offboarding, or could not be looked up: %v", offboardedAzure, principal, err)
+			break
+		}
+		time.Sleep(30 * time.Second)
 	}
 }
 

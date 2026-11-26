@@ -170,7 +170,7 @@ resource "azurerm_container_app" "api" {
       latest_revision = true
       percentage      = 100
     }
-    # Free on Consumption with no custom network (spike T116).
+    # Free on Consumption with no custom network.
     dynamic "ip_security_restriction" {
       for_each = local.api_ingress_allowed
       content {
