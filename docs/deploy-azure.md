@@ -890,7 +890,7 @@ Things to know:
 ## Limits on the minimal profile
 
 - **No egress allowlist for runners.** A runner can open connections to any address. This is
-  the one documented exception to the rule that runners reach only allowlisted
+  the widest of the documented exceptions to the rule that runners reach only allowlisted
   destinations: any egress control on Azure needs a custom network with a fixed monthly
   cost. See [security-model.md](security-model.md#the-azure-minimal-egress-exception).
 - The API, storage, and Key Vault are reachable from the internet and accept Entra ID

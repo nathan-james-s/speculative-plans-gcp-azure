@@ -197,7 +197,9 @@ How it works:
    variable.
 
 Because provider blocks may not set credentials (the source check denies it), the provider
-must read its credentials from environment variables. To feed an input variable instead, map
+must read its credentials from environment variables. Prefer that: map the credential to the
+provider's own environment variable, not to a `TF_VAR_` name, whenever the provider has one.
+To feed an input variable instead, map
 `TF_VAR_<name>`, where `<name>` is the variable's name in any case (for example
 `TF_VAR_db_password`). Other names must be UPPER_CASE.
 

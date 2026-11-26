@@ -192,7 +192,8 @@ Container Apps has not been tested on a real deployment yet.
   accept Entra ID identities only (storage account keys are off). `api_allowed_cidrs`
   limits who can reach the API at no extra cost; the sweep's Logic App, which calls the API,
   is let through by its region's Logic Apps outbound addresses.
-- **No egress allowlist for runners.** This is the one documented exception to Principle III:
+- **No egress allowlist for runners.** This is one of the four documented exceptions to Principle III's egress rule, and the
+  widest:
   any egress control needs a custom network with a fixed monthly cost. Runner egress is
   limited instead by the source check, mirror-only providers, and the module-source
   allowlist. Use the hardened profile (below) for an egress allowlist;

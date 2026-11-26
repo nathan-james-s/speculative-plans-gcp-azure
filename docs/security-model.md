@@ -199,6 +199,31 @@ before.
 - **Short values.** A loaded secret shorter than 4 characters, or a masked value shorter
   than 6, is not scrubbed everywhere (doing so would erase ordinary text). The structural
   layer still never renders masked values.
+- **Sensitive booleans and nulls.** A sensitive `true`, `false`, or `null` is never added to
+  the scrub set, for the same reason. Where it sits under its sensitivity mask it is not
+  rendered, but a copy that code made somewhere unmasked stays visible.
+- **Encodings the scrubber does not know.** Exact-value scrubbing covers the value itself,
+  its JSON-escaped form, base64 (standard and URL-safe, padded or not, and at any offset
+  inside a larger base64 text), hex in either case, and URL-encoding as Go writes it. A copy
+  in another encoding stays: base64 of the UTF-16 text (`textencodebase64`), base32, or
+  percent-encoding with lower-case hex digits, for example.
+- **Attribute names of a sensitive object.** The keys of a sensitive map, and of a sensitive
+  value whose type is unknown, are scrubbed like values. The keys of an object are attribute
+  names such as `password`, and they are not: scrubbing them everywhere would wreck the
+  output.
+  These three limits and the one above are pinned by tests in `internal/summary` that fail
+  if the behaviour changes.
+- **A runner can create output under any run of its own workspace.** A runner's right to
+  create output chunks covers its whole workspace, not only the run it is serving. Code that
+  got past the source check, and that knew the ID of another run of the same workspace,
+  could write that run's output before its own runner did. Run IDs carry 80 random bits and
+  a runner can neither list objects nor read run records, so this needs a leaked run ID
+  (or, on GCP with the warm runner on, an offer the identity pulled from its own workspace's
+  subscription, which names a run ID). The
+  boundary between workspaces is not affected. Closing it needs per-run credentials: a
+  short-lived credential scoped to one run's prefix, issued when the run is dispatched. That
+  is not built; it is an accepted limit, and what a deployment with stricter needs should
+  add ([decisions.md](decisions.md#accepted-exceptions-on-the-gcp-minimal-profile)).
 - **Output sent to AI providers.** When agents use the platform, redacted plan output goes
   to whatever model provider the agent uses. Enabling agent callers accepts this.
 - **Resources that need a key to refresh.** `extra_read_actions` is an allowlist with no
@@ -268,9 +293,14 @@ before.
 
 ## The Azure minimal egress exception
 
-On every host and profile, runners should reach only an explicit allowlist of destinations,
-with one documented exception: **the Azure `minimal` profile does not restrict runner egress
-at all.** A runner on Azure minimal can open a connection to any internet address.
+On every host and profile, runners should reach only an explicit allowlist of destinations.
+There are four documented exceptions to that rule, two on the `minimal` profile and two on
+the `hardened` profile: this one, [GCP minimal reaching every Google API](#the-gcp-minimal-exceptions),
+and the paths each hardened profile leaves open ([Azure](#the-azure-hardened-profile),
+[GCP](#the-gcp-hardened-profile); all four are in
+[decisions.md](decisions.md#accepted-limits-of-the-hardened-profiles)). This is the widest:
+**the Azure `minimal` profile does not restrict runner egress at all.** A runner on Azure
+minimal can open a connection to any internet address.
 
 Why: on Azure, any egress control (a custom virtual network, a NAT gateway, a firewall, or a
 proxy) needs a custom-network Container Apps environment, which brings a load balancer and a
