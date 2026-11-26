@@ -116,17 +116,34 @@ jobs:
           while [ $(( ${#p} % 4 )) -ne 0 ]; do p="$p="; done
           printf '%s' "$p" | base64 -d | jq -r '"claims: " + (keys|join(",")), "sub shape: " + (.sub | gsub("[0-9]";"9") | gsub("[A-Za-z]";"a")), "event: " + .event_name, "ref_type: " + .ref_type'
 
-      - name: Fill in the sample estate's names
+      # iac bundles the whole git working tree. This repository holds the
+      # source-check corpus, which no bundle accepts, so the sample estate is
+      # copied into a repository of its own, as an adopter's estate would be,
+      # with a default branch on a remote for the drift check to fetch.
+      - name: Make an estate repository from the sample estate
         if: steps.gate.outputs.run == 'true'
         run: |
           test -n "$LIVE_SED"
-          find "$ESTATE" -type f \( -name '*.tf' -o -name '*.hcl' \) -exec sed -i -e "$LIVE_SED" {} +
-          ! grep -rn 'REPLACE_WITH' "$ESTATE"
+          work="$RUNNER_TEMP/estate"
+          mkdir -p "$work"
+          cp -R "$ESTATE" "$work/live"
+          find "$work/live" -type f \( -name '*.tf' -o -name '*.hcl' \) -exec sed -i -e "$LIVE_SED" {} +
+          ! grep -rn 'REPLACE_WITH' "$work/live"
+          git init -q --bare -b main "$RUNNER_TEMP/estate.git"
+          cd "$work"
+          git init -q -b main
+          git -c user.name=ci -c user.email=ci@example.invalid add -A
+          git -c user.name=ci -c user.email=ci@example.invalid commit -q -m estate
+          git remote add origin "$RUNNER_TEMP/estate.git"
+          git push -q -u origin main
+          git remote set-head origin main
+          echo "ESTATE=$work/live" >> "$GITHUB_ENV"
 
       - name: Calls
         if: steps.gate.outputs.run == 'true'
         run: |
           : > "$RUNNER_TEMP/results"
+          cd "$ESTATE"
           call() { # name, then the iac arguments
             name="$1"; shift
             IAC_TOKEN="$(oidc-token)"
@@ -147,8 +164,8 @@ jobs:
           call plan_all plan --all "$ESTATE/payments-dev"
           call plan_other_workspace plan "$ESTATE/network-prod/core"
           call generate generate "$ESTATE/payments-dev/app"
-          # On this branch the token's commit is not the default branch's, so
-          # the platform must refuse to record it.
+          # The token names this repository's commit, not the estate
+          # repository's, so the platform must refuse to record it.
           call drift_from_branch drift --full "$ESTATE/payments-dev/app"
 
       # A token for another audience must be refused.
