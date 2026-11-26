@@ -983,8 +983,12 @@ func splitFederatedMember(m string) (issuer, subject string) {
 var (
 	databaseCondition = regexp.MustCompile(`^resource\.name == "(projects/[^"/]+/databases/[^"/]+)"$`)
 	startsWithObject  = regexp.MustCompile(`^resource\.name\.startsWith\("projects/_/buckets/([^"/]+)/objects/([^"]*)"\)`)
-	outputCondition   = regexp.MustCompile(`^resource\.name\.startsWith\("projects/_/buckets/([^"/]+)/objects/([^"]*)"\) && resource\.name\.extract\("projects/_/buckets/([^"/]+)/objects/([^"{]*)\{[a-z_]+\}/out/"\) != ""$`)
-	bucketCondition   = regexp.MustCompile(`^resource\.name\.startsWith\("projects/_/buckets/([^"/]+)/"\)$`)
+	// The runner's create condition. Since 2026-11-25 the module adds a third
+	// clause that keeps the run ID to one path segment; a deployment applied
+	// before has the first two only. Both are read as ws/<w>/runs/*/out/*.
+	outputCondition = regexp.MustCompile(`^resource\.name\.startsWith\("projects/_/buckets/([^"/]+)/objects/([^"]*)"\) && resource\.name\.extract\("projects/_/buckets/([^"/]+)/objects/([^"{]*)\{([a-z_]+)\}/out/"\) != ""` +
+		`(?: && resource\.name\.extract\("projects/_/buckets/([^"/]+)/objects/([^"{]*)\{([a-z_]+)\}/out/"\) == resource\.name\.extract\("projects/_/buckets/([^"/]+)/objects/([^"{]*)\{([a-z_]+)\}/"\))?$`)
+	bucketCondition = regexp.MustCompile(`^resource\.name\.startsWith\("projects/_/buckets/([^"/]+)/"\)$`)
 	// One object by its exact name: the runner's read of the deployment's plan
 	// policy archive (modules/gcp-workspace, runner_policy_archive).
 	objectCondition = regexp.MustCompile(`^resource\.name == "projects/_/buckets/([^"/]+)/objects/([^"*?\[]+)"$`)
@@ -1049,6 +1053,11 @@ func outputGlobOfCondition(bucket string, c *GCPCondition) (string, bool) {
 	}
 	m := outputCondition.FindStringSubmatch(strings.TrimSpace(c.Expression))
 	if m == nil || m[1] != bucket || m[3] != bucket || m[2] != m[4] || !strings.HasSuffix(m[2], "/runs/") {
+		return "", false
+	}
+	// The third clause, when present, must name the same bucket, prefix, and
+	// placeholder as the second.
+	if m[6] != "" && (m[6] != bucket || m[9] != bucket || m[7] != m[2] || m[10] != m[2] || m[8] != m[5] || m[11] != m[5]) {
 		return "", false
 	}
 	return m[2] + "*/out/*", true

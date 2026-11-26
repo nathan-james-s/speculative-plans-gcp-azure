@@ -136,7 +136,7 @@ func (h *AzureHost) trustFor(ctx context.Context, workspace, clientID string) (a
 	}}, nil); err != nil {
 		return nil, fmt.Errorf("adding the run's federated credential to %s's plan identity: %w", workspace, err)
 	}
-	h.addCleanup(func(ctx context.Context) error { return h.rest.Do(ctx, http.MethodDelete, fic, nil, nil) })
+	h.addCleanup(func(ctx context.Context) error { return deleteIfPresent(ctx, h.rest, fic) })
 	cred, err := h.issuer.credential(h.tenant, clientID, scopedPlanSubject)
 	if err != nil {
 		return nil, err

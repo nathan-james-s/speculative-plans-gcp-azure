@@ -182,6 +182,8 @@ type AzureHost struct {
 	scopedErr error
 
 	senderState // the operator's queue sender grant for SendOffer (azure_warm.go)
+
+	vaultAdmit vaultAdmission // the vault opened to the operator ranges (azure_vaultnet.go)
 }
 
 func readOutputs(path string) (map[string]tfOutput, error) {
@@ -428,7 +430,7 @@ func (h *AzureHost) prepareIdentities(ctx context.Context) error {
 		return fmt.Errorf("adding the run's federated credential to the plan identity: %w", err)
 	}
 	h.cleanups = append(h.cleanups, func(ctx context.Context) error {
-		return h.rest.Do(ctx, http.MethodDelete, fic, nil, nil)
+		return deleteIfPresent(ctx, h.rest, fic)
 	})
 
 	scope := h.platformAccountID() + "/blobServices/default/containers/platform"
@@ -466,6 +468,19 @@ func newUUID() string {
 	b[6] = b[6]&0x0f | 0x40
 	b[8] = b[8]&0x3f | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+// deleteIfPresent removes something the run added, and counts it as removed
+// when it is already gone: an apply that offboards a workspace deletes its plan
+// identity, and with it the federated credential the run added (Azure then
+// answers the delete with 404 ParentResourceNotFound).
+func deleteIfPresent(ctx context.Context, rest *permcheck.AzureREST, u string) error {
+	err := rest.Do(ctx, http.MethodDelete, u, nil, nil)
+	var re *permcheck.RESTError
+	if errors.As(err, &re) && re.Status == http.StatusNotFound {
+		return nil
+	}
+	return err
 }
 
 // grantDeployer gives the operator a role for the run and removes it on Close.
@@ -1031,12 +1046,29 @@ func (h *AzureHost) try(ctx context.Context, id Identity, a Action) error {
 		}
 		return errAllowed
 	case ReadSecret:
+		propagating, err := h.admitOperatorToVault(ctx)
+		if err != nil {
+			return err
+		}
 		sc, err := azsecrets.NewClient(h.stores["secrets"], cred, nil)
 		if err != nil {
 			return err
 		}
-		_, err = sc.GetSecret(ctx, h.estate.PlantedName, "", nil)
-		return err
+		for {
+			_, err = sc.GetSecret(ctx, h.estate.PlantedName, "", nil)
+			if !propagating || err == nil || !strings.Contains(err.Error(), "ForbiddenByFirewall") {
+				return err
+			}
+			// The vault's new network rules take a moment to apply.
+			select {
+			case <-ctx.Done():
+				return err
+			case <-time.After(10 * time.Second):
+			}
+			if propagating, err = h.admitOperatorToVault(ctx); err != nil {
+				return err
+			}
+		}
 	case ReadPlatformBlob:
 		cc, err := platform()
 		if err != nil {

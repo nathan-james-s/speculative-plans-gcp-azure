@@ -109,25 +109,25 @@ func TestFindGCPLeftovers(t *testing.T) {
 		err error
 	}
 	base := map[string]answer{
-		"run services list":             {out: `[]`},
-		"run jobs list":                 {out: `[{"metadata":{"name":"e2e-tofu-ws-smoke"}}]`},
-		"run worker-pools list":         {out: `[{"name":"projects/proj/locations/us-central1/workerPools/e2e-tf-wp-smoke"}]`},
-		"scheduler jobs list":           {out: `[{"name":"projects/proj/locations/us-central1/jobs/e2e-tf-sweep"}]`},
-		"artifacts repositories list":   {out: `[]`},
-		"storage buckets list":          {out: `[{"name":"proj-e2e-tf-sample-state"},{"name":"other-bucket"}]`},
-		"firestore databases list":      {out: `[{"name":"projects/proj/databases/(default)"}]`},
-		"secrets list":                  {out: `[]`},
-		"pubsub topics list":            {out: `[{"name":"projects/proj/topics/e2e-tf-ws-smoke-warm"}]`},
-		"pubsub subscriptions list":     {out: "WARNING: something\n" + `[{"name":"projects/proj/subscriptions/e2e-tf-ws-smoke-warm"}]` + "\nUpdates are available"},
-		"logging sinks list":            {out: `[{"name":"e2e-tf-audit"},{"name":"_Default"}]`},
-		"logging exclusions list":       {out: `[{"name":"e2e-tf-api-requests"}]`},
-		"logging buckets list":          {out: `[{"name":"projects/proj/locations/global/buckets/e2e-tf-audit-ab12","lifecycleState":"DELETE_REQUESTED"},{"name":"projects/proj/locations/global/buckets/e2e-tf-audit-cd34","lifecycleState":"ACTIVE"}]`},
-		"dns managed-zones list":        {out: `[]`},
-		"compute firewall-rules list":   {out: `[{"name":"default-allow-ssh"}]`},
-		"compute routes list":           {out: `[{"name":"e2e-tf-egress-via-proxy"}]`},
-		"compute instances list":        {out: `[]`},
-		"compute networks list":         {out: `[{"name":"e2e-tf-vpc"},{"name":"default"}]`},
-		"compute networks subnets list": {out: `[{"name":"e2e-tf-runners"},{"name":"e2e-tf-api"}]`},
+		"run services list":               {out: `[]`},
+		"run jobs list":                   {out: `[{"metadata":{"name":"e2e-tofu-ws-smoke"}}]`},
+		"run worker-pools list":           {out: `[{"name":"projects/proj/locations/us-central1/workerPools/e2e-tf-wp-smoke"}]`},
+		"scheduler jobs list":             {out: `[{"name":"projects/proj/locations/us-central1/jobs/e2e-tf-sweep"}]`},
+		"artifacts repositories list":     {out: `[]`},
+		"storage buckets list":            {out: `[{"name":"proj-e2e-tf-sample-state"},{"name":"other-bucket"}]`},
+		"firestore databases list":        {out: `[{"name":"projects/proj/databases/(default)"}]`},
+		"secrets list":                    {out: `[]`},
+		"pubsub topics list":              {out: `[{"name":"projects/proj/topics/e2e-tf-ws-smoke-warm"}]`},
+		"pubsub subscriptions list":       {out: "WARNING: something\n" + `[{"name":"projects/proj/subscriptions/e2e-tf-ws-smoke-warm"}]` + "\nUpdates are available"},
+		"logging sinks list":              {out: `[{"name":"e2e-tf-audit"},{"name":"_Default"}]`},
+		"logging sinks describe _Default": {out: `{"name":"_Default","exclusions":[{"name":"e2e-tf-api-requests"},{"name":"other-requests"}]}`},
+		"logging buckets list":            {out: `[{"name":"projects/proj/locations/global/buckets/e2e-tf-audit-ab12","lifecycleState":"DELETE_REQUESTED"},{"name":"projects/proj/locations/global/buckets/e2e-tf-audit-cd34","lifecycleState":"ACTIVE"}]`},
+		"dns managed-zones list":          {out: `[]`},
+		"compute firewall-rules list":     {out: `[{"name":"default-allow-ssh"}]`},
+		"compute routes list":             {out: `[{"name":"e2e-tf-egress-via-proxy"}]`},
+		"compute instances list":          {out: `[]`},
+		"compute networks list":           {out: `[{"name":"e2e-tf-vpc"},{"name":"default"}]`},
+		"compute networks subnets list":   {out: `[{"name":"e2e-tf-runners"},{"name":"e2e-tf-api"}]`},
 		"compute addresses list": {out: `[{"name":"serverless-ipv4-123","subnetwork":"https://www.googleapis.com/compute/v1/projects/proj/regions/us-central1/subnetworks/e2e-tf-runners"},` +
 			`{"name":"serverless-ipv4-456","subnetwork":"https://www.googleapis.com/compute/v1/projects/proj/regions/us-central1/subnetworks/e2e-tofu-runners"}]`},
 		"iam service-accounts list": {out: `[{"email":"e2e-tf-sweep@proj.iam.gserviceaccount.com"},{"email":"e2e-tofu-api@proj.iam.gserviceaccount.com"}]`},
@@ -260,5 +260,46 @@ func TestOffboardedRefusal(t *testing.T) {
 		if got := offboardedRefusal(tc.code, tc.out); got != tc.want {
 			t.Errorf("exit %d %q: %v, want %v", tc.code, tc.out, got, tc.want)
 		}
+	}
+}
+
+// The offboarding step reads workspace_identities from the root's whole
+// `output -json`, where every other output has another shape (a string, an
+// object of other fields, null). A live run failed on that before this was
+// read output by output.
+func TestWorkspaceIdentityFromTheWholeOutput(t *testing.T) {
+	out := `{
+  "api_url": {"sensitive": false, "type": "string", "value": "https://x-api-1.us-central1.run.app"},
+  "images_are_placeholders": {"sensitive": false, "type": "bool", "value": false},
+  "integration_test_env": {"sensitive": false, "type": ["object", {}], "value": {"SPECPLAN_GCP_IT_PROJECT": "p"}},
+  "login_config": {"sensitive": true, "type": ["object", {}], "value": {"host": "gcp"}},
+  "sample_estate": {"sensitive": false, "type": "dynamic", "value": null},
+  "warm_runners": {"sensitive": false, "type": "dynamic", "value": null},
+  "workspace_identities": {"sensitive": false, "type": ["object", {}], "value": {
+    "offboarded": {"job": "projects/p/locations/r/jobs/x-ws-offboarded", "member": "serviceAccount:a@p.iam.gserviceaccount.com", "service_account": "a@p.iam.gserviceaccount.com", "unique_id": "1"},
+    "smoke": {"job": "projects/p/locations/r/jobs/x-ws-smoke", "member": "serviceAccount:b@p.iam.gserviceaccount.com", "service_account": "b@p.iam.gserviceaccount.com", "unique_id": "2"}
+  }}
+}`
+	id, err := workspaceIdentity(out, "offboarded")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id.ServiceAccount != "a@p.iam.gserviceaccount.com" || id.Job != "projects/p/locations/r/jobs/x-ws-offboarded" {
+		t.Errorf("got %+v", id)
+	}
+	if _, err := workspaceIdentity(out, "missing"); err == nil {
+		t.Error("a workspace that is not in the output was accepted")
+	}
+}
+
+// The offboarding step finds a removed service account and job by listing:
+// only an exact line counts, so a longer name with the same start does not.
+func TestListedNamesOnlyAnExactLine(t *testing.T) {
+	out := "e2e-tofu-ws-smoke@p.iam.gserviceaccount.com\ne2e-tofu-ws-offboarded2@p.iam.gserviceaccount.com\n"
+	if listed(out, "e2e-tofu-ws-offboarded@p.iam.gserviceaccount.com") {
+		t.Error("a name that is not listed was found")
+	}
+	if !listed(out, "e2e-tofu-ws-smoke@p.iam.gserviceaccount.com") {
+		t.Error("a listed name was not found")
 	}
 }

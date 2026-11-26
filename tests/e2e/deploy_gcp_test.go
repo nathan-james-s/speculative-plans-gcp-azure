@@ -325,16 +325,9 @@ resource "terraform_data" "x" {
 		t.Fatalf("plan of %s while %s is onboarded: exit %d, want %d\n%s", unit, offboardedWorkspace, code, cli.ExitChanges, tail(out))
 	}
 
-	var ids map[string]struct {
-		Value map[string]struct {
-			ServiceAccount string `json:"service_account"`
-			Job            string `json:"job"`
-		} `json:"value"`
-	}
-	mustJSON(t, mustRun(t, root, nil, tool, "output", "-json"), &ids)
-	gone := ids["workspace_identities"].Value[offboardedWorkspace]
-	if gone.ServiceAccount == "" || gone.Job == "" {
-		t.Fatalf("workspace_identities has no service account or job for %s: %+v", offboardedWorkspace, ids["workspace_identities"])
+	gone, err := workspaceIdentity(mustRun(t, root, nil, tool, "output", "-json"), offboardedWorkspace)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	reapply()
@@ -353,15 +346,60 @@ resource "terraform_data" "x" {
 			unit, offboardedWorkspace, code, cli.ExitDenied, cli.ExitAuth, tail(out))
 	}
 	job := gone.Job[strings.LastIndex(gone.Job, "/")+1:]
-	for what, args := range map[string][]string{
-		"service account " + gone.ServiceAccount: {"iam", "service-accounts", "describe", gone.ServiceAccount},
-		"runner job " + job:                      {"run", "jobs", "describe", job, "--region=" + cfg.region},
+	// Looked up by listing, not by describing: for a deleted service account
+	// IAM answers an owner PERMISSION_DENIED "(or it may not exist)", and Cloud
+	// Run says "Cannot find job"; neither tells "gone" from "refused".
+	for what, l := range map[string]struct {
+		name string
+		args []string
+	}{
+		"service account " + gone.ServiceAccount: {gone.ServiceAccount, []string{"iam", "service-accounts", "list", "--format=value(email)"}},
+		"runner job " + job:                      {job, []string{"run", "jobs", "list", "--region=" + cfg.region, "--format=value(metadata.name)"}},
 	} {
-		out, err := run("", nil, "gcloud", append(args, "--project="+cfg.project, "--format=json")...)
-		if err == nil || !strings.Contains(out, "NOT_FOUND") && !strings.Contains(out, "could not be found") && !strings.Contains(out, "not found") {
-			t.Errorf("%s of the offboarded workspace still exists (or could not be looked up): %v\n%s", what, err, tail(out))
+		out, err := run("", nil, "gcloud", append(l.args, "--project="+cfg.project)...)
+		if err != nil {
+			t.Errorf("listing to find the %s of the offboarded workspace: %v\n%s", what, err, tail(out))
+		} else if listed(out, l.name) {
+			t.Errorf("the %s of the offboarded workspace still exists", what)
 		}
 	}
+}
+
+// listed reports whether a gcloud listing of one name per line names name.
+func listed(out, name string) bool {
+	for _, line := range strings.Split(out, "\n") {
+		if strings.EqualFold(strings.TrimSpace(line), name) {
+			return true
+		}
+	}
+	return false
+}
+
+// gcpWorkspaceIdentity is one workspace of deploy/gcp's workspace_identities
+// output.
+type gcpWorkspaceIdentity struct {
+	ServiceAccount string `json:"service_account"`
+	Job            string `json:"job"`
+}
+
+// workspaceIdentity reads one workspace's service account and job from the
+// root's whole `output -json`, whose other outputs have other shapes.
+func workspaceIdentity(outputJSON, workspace string) (gcpWorkspaceIdentity, error) {
+	var outputs map[string]struct {
+		Value json.RawMessage `json:"value"`
+	}
+	if err := decodeFirstJSON(outputJSON, &outputs); err != nil {
+		return gcpWorkspaceIdentity{}, fmt.Errorf("the root's outputs: %w", err)
+	}
+	var ids map[string]gcpWorkspaceIdentity
+	if err := json.Unmarshal(outputs["workspace_identities"].Value, &ids); err != nil {
+		return gcpWorkspaceIdentity{}, fmt.Errorf("workspace_identities: %w", err)
+	}
+	id := ids[workspace]
+	if id.ServiceAccount == "" || id.Job == "" {
+		return id, fmt.Errorf("workspace_identities has no service account or job for %s: %+v", workspace, ids)
+	}
+	return id, nil
 }
 
 // offboardedRefusal reports whether the CLI's answer to a plan of a unit
@@ -517,6 +555,9 @@ type gcpListing struct {
 	// fields are where an item's name is, tried in order; the last path
 	// segment of the value is the name.
 	fields []string
+	// items, when set, is the field of the one object the command prints
+	// that holds the list (a describe rather than a list).
+	items string
 }
 
 var gcpListings = []gcpListing{
@@ -531,7 +572,9 @@ var gcpListings = []gcpListing{
 	{kind: "Pub/Sub topic", args: []string{"pubsub", "topics", "list"}},
 	{kind: "Pub/Sub subscription", args: []string{"pubsub", "subscriptions", "list"}},
 	{kind: "log sink", args: []string{"logging", "sinks", "list"}},
-	{kind: "log exclusion", args: []string{"logging", "exclusions", "list"}},
+	// gcloud has no listing of a project's exclusions; Cloud Logging keeps
+	// them as the exclusions of the _Default sink, which it describes.
+	{kind: "log exclusion", args: []string{"logging", "sinks", "describe", "_Default"}, items: "exclusions"},
 	{kind: "log bucket", args: []string{"logging", "buckets", "list", "--location=global"}},
 	{kind: "DNS zone", args: []string{"dns", "managed-zones", "list"}},
 	{kind: "firewall rule", args: []string{"compute", "firewall-rules", "list"}},
@@ -676,11 +719,20 @@ func findGCPLeftovers(project, region, name string, list gcpLister) (leftovers, 
 		}
 		var v any = &policy
 		var got []map[string]any
-		if g.kind != "project IAM policy" {
+		var one map[string]json.RawMessage
+		switch {
+		case g.items != "":
+			v = &one
+		case g.kind != "project IAM policy":
 			v = &got
 		}
 		if err := decodeFirstJSON(out, v); err != nil {
 			return l, fmt.Errorf("gcloud %s: %w\n%s", strings.Join(args, " "), err, tail(out))
+		}
+		if raw, ok := one[g.items]; ok && g.items != "" {
+			if err := json.Unmarshal(raw, &got); err != nil {
+				return l, fmt.Errorf("gcloud %s: %s: %w", strings.Join(args, " "), g.items, err)
+			}
 		}
 		items[g.kind] = got
 	}

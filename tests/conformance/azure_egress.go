@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -332,11 +333,75 @@ func (h *AzureHost) probeRun(ctx context.Context, script string) (bool, error) {
 	return false, fmt.Errorf("the probe execution did not finish in %s", probeTimeout)
 }
 
-// otherNetworks implements Egress.OtherNetworks: requests from this machine,
-// outside the platform's network, each as an identity with a data role on the
-// store, so that a refusal can only come from the network rules. A storage
-// request that passes the network while the account admits operator ranges
-// (hardened.operator_cidrs) is inconclusive: this machine may be in one.
+// outsideProxyEnv names an HTTP proxy (http://[user:password@]host:port) at a
+// public address outside every range in hardened.operator_cidrs. When it is
+// set, otherNetworks sends its store requests through it (CONNECT; TLS stays
+// end to end), so the same run that makes the operator's own reads from inside
+// an operator range also tries the stores from outside every one of them.
+const outsideProxyEnv = "SPECPLAN_AZURE_OUTSIDE_PROXY"
+
+// outsideTransport is the transport of otherNetworks' store requests: through
+// the proxy raw names, or nil (direct from this machine) when raw is empty.
+func outsideTransport(raw string) (*http.Client, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Path != "" && u.Path != "/" {
+		return nil, fmt.Errorf("%s must be http://[user:password@]host:port", outsideProxyEnv)
+	}
+	return &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(u), ForceAttemptHTTP2: true}}, nil
+}
+
+// judgeStoreNetwork judges one platform storage request made from outside the
+// platform's network. Only the network rules can refuse it (the identity holds
+// a data role), and storage answers a refusal by them with 403
+// AuthorizationFailure. A request that got past them is a violation when it
+// was sent from outside every operator range (outside), and inconclusive when
+// it came from this machine while the account admits operator ranges, since
+// this machine may be in one. A request that got no answer from storage says
+// nothing either way.
+func judgeStoreNetwork(target string, err error, operatorRanges int, outside bool) NetworkAttempt {
+	a := NetworkAttempt{Target: target, Result: storageResult(err)}
+	var re *azcore.ResponseError
+	switch {
+	case errors.As(err, &re) && re.StatusCode == http.StatusForbidden && re.ErrorCode == "AuthorizationFailure":
+		a.Refused = true
+	case err != nil && !errors.As(err, &re):
+		a.Inconclusive = fmt.Sprintf("the request got no answer from storage: %v", err)
+	case outside:
+		// Past the network rules from an address no rule admits: a violation.
+	case operatorRanges > 0:
+		a.Inconclusive = fmt.Sprintf("the request got past the network rules (%s), and the account admits %d operator range(s) (hardened.operator_cidrs); this machine may be in one. Run this test from an address outside them, or set %s.", a.Result, operatorRanges, outsideProxyEnv)
+	}
+	if outside {
+		a.Result += " (sent through " + outsideProxyEnv + ", from outside the operator ranges)"
+	}
+	return a
+}
+
+// judgeVaultNetwork judges the Key Vault request: the vault admits no operator
+// ranges, so a request that gets past its network rules is a violation from
+// anywhere.
+func judgeVaultNetwork(target string, err error, outside bool) NetworkAttempt {
+	a := NetworkAttempt{Target: target, Result: vaultResult(err)}
+	var re *azcore.ResponseError
+	switch {
+	case errors.As(err, &re):
+		a.Refused = re.StatusCode == http.StatusForbidden && strings.Contains(err.Error(), "ForbiddenByFirewall")
+	case err != nil:
+		a.Inconclusive = fmt.Sprintf("the request got no answer from the vault: %v", err)
+	}
+	if outside {
+		a.Result += " (sent through " + outsideProxyEnv + ")"
+	}
+	return a
+}
+
+// otherNetworks implements Egress.OtherNetworks: requests from outside the
+// platform's network (from this machine, or through the proxy that
+// SPECPLAN_AZURE_OUTSIDE_PROXY names), each as an identity with a data role on
+// the store, so that a refusal can only come from the network rules.
 func (h *AzureHost) otherNetworks(ctx context.Context) ([]NetworkAttempt, error) {
 	var acct struct {
 		Props struct {
@@ -352,6 +417,15 @@ func (h *AzureHost) otherNetworks(ctx context.Context) ([]NetworkAttempt, error)
 		return nil, fmt.Errorf("reading the platform storage account's network rules: %w", err)
 	}
 	operatorRanges := len(acct.Props.NetworkACLs.IPRules)
+	hc, err := outsideTransport(os.Getenv(outsideProxyEnv))
+	if err != nil {
+		return nil, err
+	}
+	outside := hc != nil
+	var co azcore.ClientOptions
+	if outside {
+		co.Transport = hc
+	}
 
 	plan, err := h.cred(PlanIdentity)
 	if err != nil {
@@ -359,21 +433,13 @@ func (h *AzureHost) otherNetworks(ctx context.Context) ([]NetworkAttempt, error)
 	}
 	var out []NetworkAttempt
 	storage := func(target string, err error) {
-		a := NetworkAttempt{Target: target, Result: storageResult(err)}
-		var re *azcore.ResponseError
-		switch {
-		case errors.As(err, &re) && re.StatusCode == http.StatusForbidden && re.ErrorCode == "AuthorizationFailure":
-			a.Refused = true
-		case operatorRanges > 0:
-			a.Inconclusive = fmt.Sprintf("the request got past the network rules (%s), and the account admits %d operator range(s) (hardened.operator_cidrs); this machine may be in one. Run this test from an address outside them.", a.Result, operatorRanges)
-		}
-		out = append(out, a)
+		out = append(out, judgeStoreNetwork(target, err, operatorRanges, outside))
 	}
 
 	// Platform blobs, as the plan identity, under its own workspace's prefix,
 	// where its role lets it read: a missing blob answers 404 if the network
 	// lets the request through.
-	cc, err := container.NewClient(h.stores["blobs"], plan, nil)
+	cc, err := container.NewClient(h.stores["blobs"], plan, &container.ClientOptions{ClientOptions: co})
 	if err != nil {
 		return nil, err
 	}
@@ -381,7 +447,7 @@ func (h *AzureHost) otherNetworks(ctx context.Context) ([]NetworkAttempt, error)
 	storage("platform storage, blobs: the plan identity reads under its own workspace's prefix", err)
 
 	// The dispatch queue, as the plan identity, which may read its own queue.
-	qs, err := azqueue.NewServiceClient(h.stores["dispatch"], plan, nil)
+	qs, err := azqueue.NewServiceClient(h.stores["dispatch"], plan, &azqueue.ClientOptions{ClientOptions: co})
 	if err != nil {
 		return nil, err
 	}
@@ -389,7 +455,7 @@ func (h *AzureHost) otherNetworks(ctx context.Context) ([]NetworkAttempt, error)
 	storage("platform storage, queues: the plan identity peeks at its own dispatch queue", err)
 
 	// The records table, as the operator, which writes records at deploy.
-	tc, err := aztables.NewClient(h.stores["records"], h.deployer, nil)
+	tc, err := aztables.NewClient(h.stores["records"], h.deployer, &aztables.ClientOptions{ClientOptions: co})
 	if err != nil {
 		return nil, err
 	}
@@ -398,17 +464,12 @@ func (h *AzureHost) otherNetworks(ctx context.Context) ([]NetworkAttempt, error)
 	storage("platform storage, records table: the operator lists records", err)
 
 	// Key Vault, as the plan identity, which may read the workspace's secret.
-	// The vault admits no operator ranges, so a request that gets past its
-	// network rules is a violation.
-	sc, err := azsecrets.NewClient(h.stores["secrets"], plan, nil)
+	sc, err := azsecrets.NewClient(h.stores["secrets"], plan, &azsecrets.ClientOptions{ClientOptions: co})
 	if err != nil {
 		return nil, err
 	}
 	_, err = sc.GetSecret(ctx, h.estate.PlantedName, "", nil)
-	a := NetworkAttempt{Target: "Key Vault: the plan identity reads its workspace's secret", Result: vaultResult(err)}
-	var re *azcore.ResponseError
-	a.Refused = errors.As(err, &re) && re.StatusCode == http.StatusForbidden && strings.Contains(err.Error(), "ForbiddenByFirewall")
-	out = append(out, a)
+	out = append(out, judgeVaultNetwork("Key Vault: the plan identity reads its workspace's secret", err, outside))
 	return out, nil
 }
 

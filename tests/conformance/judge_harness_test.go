@@ -226,6 +226,9 @@ func TestApplyRefusedMatchesTheAuthorizationError(t *testing.T) {
 		"Error: Error updating service account: googleapi: Error 403: Permission 'iam.serviceAccounts.update' denied on resource (or it may not exist)., forbidden",
 		"Error: Failed to save state: googleapi: Error 403: sa@p.iam.gserviceaccount.com does not have storage.objects.create access to the Google Cloud Storage object. Permission 'storage.objects.create' denied on resource (or it may not exist)., forbidden",
 		"Error: rpc error: code = PermissionDenied desc = Permission 'x' denied",
+		// OpenTofu 1.13.9's gcs backend, as a real run printed it: the
+		// diagnostic is wrapped, so "Error 403:" ends its line.
+		"Error: Failed to save state\n\nError saving state: Failed to upload state to\ngs://b/payments-dev/app/default.tfstate:\ngoogleapi: Error 403:\nsa@p.iam.gserviceaccount.com does not\nhave storage.objects.create access to the Google Cloud Storage object.\nPermission 'storage.objects.create' denied on resource\n'//storage.googleapis.com/projects/_/buckets/b/objects/payments-dev/app/default.tfstate'\n(or it may not exist)., forbidden",
 	} {
 		if ok, how := applyRefused(out); !ok || how == "" {
 			t.Errorf("an authorization error was not recognised:\n%s", out)
@@ -237,6 +240,7 @@ func TestApplyRefusedMatchesTheAuthorizationError(t *testing.T) {
 		"Error: Failed to query available provider packages: 403 Forbidden from the registry",
 		"Error: reading blob: StatusCode=403 Code=\"AuthorizationFailure\" Message=\"This request is not authorized to perform this operation.\"",
 		"Error: googleapi: Error 403: Request is prohibited by organization's policy. vpcServiceControlsUniqueIdentifier: abc, forbidden",
+		"Error: googleapi: Error 403:\n\nError: something else entirely, permission to retry later",
 		"Error: timeout while waiting for state to become 'done' (request 1403)",
 		"",
 	} {

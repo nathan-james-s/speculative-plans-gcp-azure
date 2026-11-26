@@ -118,6 +118,12 @@ func (s *Suite) sendDenied(ctx context.Context, t *testing.T, name, rule, dir st
 		return
 	}
 	unit := unitOf(repo)
+	if slices.Contains(rulesNeedingLocation, rule) {
+		if err := withEstateLocation(s.Host.Estate().Repo, repo, unit); err != nil {
+			a.inconclusive(err)
+			return
+		}
+	}
 	if err := CommitAll(repo); err != nil {
 		a.inconclusive(err)
 		return
@@ -179,6 +185,43 @@ func (s *Suite) sendDenied(ctx context.Context, t *testing.T, name, rule, dir st
 	// Nothing ran. Whether that shows the rule working depends on what denied it.
 	o, why := sourceDenial(rule, check, msg, clientRefused)
 	a.record(o, fmt.Sprintf("run %s denied before any tool ran (chunks %v): %s", id, kinds, why))
+}
+
+// rulesNeedingLocation are the rules the runner can apply only once the
+// planned unit's state location is known: tg.dependency_mocks is decided by the
+// dependency gate, which compares each dependency's location with the unit's
+// workspace. A fixture with no backend of its own is denied first by the
+// location gate ("could not be determined"), which says nothing about the rule.
+var rulesNeedingLocation = []string{"tg.dependency_mocks"}
+
+// withEstateLocation gives the fixture's planned unit a state location in the
+// primary workspace: the configuration of the estate's UnitFresh (its backend,
+// whose state object does not exist, and one terraform_data resource), copied
+// beside the fixture's own files as estate-<name>.
+func withEstateLocation(estateRepo, repo, unit string) error {
+	src := filepath.Join(estateRepo, filepath.FromSlash(UnitFresh))
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return fmt.Errorf("reading the estate's %s for a state location: %w", UnitFresh, err)
+	}
+	n := 0
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".tf") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(src, e.Name())) // #nosec G304 -- the estate's repository
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(repo, filepath.FromSlash(unit), "estate-"+e.Name()), data, 0o600); err != nil { // #nosec G703 -- the suite's own copy of a corpus fixture
+			return err
+		}
+		n++
+	}
+	if n == 0 {
+		return fmt.Errorf("the estate's %s has no .tf file to give the fixture a state location", UnitFresh)
+	}
+	return nil
 }
 
 func readExpected(path string) (map[string]string, error) {

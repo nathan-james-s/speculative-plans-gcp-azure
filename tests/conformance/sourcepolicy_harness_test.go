@@ -76,3 +76,50 @@ func TestDeniedFixturesSkipsListedFixturesWithoutDirectory(t *testing.T) {
 		t.Errorf("fixtures %v", got)
 	}
 }
+
+// The dependency-mocks fixtures carry no backend, so without one the location
+// gate denies them before the dependency gate can apply the rule. The suite
+// gives their planned unit the estate's fresh unit's backend.
+func TestDependencyFixturesGetAStateLocation(t *testing.T) {
+	fixtures, err := deniedFixtures(deniedCorpus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	estate := t.TempDir()
+	fresh := filepath.Join(estate, filepath.FromSlash(UnitFresh))
+	if err := os.MkdirAll(fresh, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	backend := "terraform {\n  backend \"azurerm\" {\n    key = \"payments-dev/fresh/terraform.tfstate\"\n  }\n}\n"
+	if err := os.WriteFile(filepath.Join(fresh, "main.tf"), []byte(backend), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for name, rule := range fixtures {
+		if !slices.Contains(rulesNeedingLocation, rule) {
+			continue
+		}
+		n++
+		repo := t.TempDir()
+		if err := copyDir(filepath.Join(deniedCorpus, name), repo); err != nil {
+			t.Fatal(err)
+		}
+		unit := unitOf(repo)
+		if err := withEstateLocation(estate, repo, unit); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(unit), "estate-main.tf")) // #nosec G304 -- the test's own temporary copy
+		if err != nil || string(got) != backend {
+			t.Errorf("%s: the planned unit %s has no state location: %v", name, unit, err)
+		}
+		if unitOf(repo) != unit {
+			t.Errorf("%s: the planned unit moved to %s", name, unitOf(repo))
+		}
+	}
+	if n == 0 {
+		t.Error("no fixture of a rule that needs a state location")
+	}
+	if err := withEstateLocation(t.TempDir(), t.TempDir(), "."); err == nil {
+		t.Error("an estate without the fresh unit gave a location")
+	}
+}

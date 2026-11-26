@@ -47,16 +47,24 @@ func tokenRefusal(err error) (Outcome, string) {
 //   - Azure Resource Manager (resource change): AuthorizationFailed, with
 //     "does not have authorization to perform action";
 //   - Google APIs (state write, resource change): "googleapi: Error 403: ...",
-//     with "Permission '...' denied" or IAM_PERMISSION_DENIED, or the gRPC
-//     status PermissionDenied.
+//     with "Permission '...' denied" in the same paragraph, or
+//     IAM_PERMISSION_DENIED, or the gRPC status PermissionDenied.
 var applyRefusals = []*regexp.Regexp{
 	regexp.MustCompile(`\bAuthorizationPermissionMismatch\b`),
 	regexp.MustCompile(`\bAuthorizationFailed\b`),
 	regexp.MustCompile(`does not have authorization to perform action`),
-	regexp.MustCompile(`googleapi: Error 403:[^\n]*(?i:permission|forbidden|denied|does not have)`),
 	regexp.MustCompile(`\bIAM_PERMISSION_DENIED\b`),
 	regexp.MustCompile(`code = PermissionDenied\b`),
 }
+
+// googleForbidden is a Google API's 403. It is an authorization error for the
+// write when the same paragraph gives the reason (googleReason): OpenTofu
+// wraps a diagnostic's text, so the reason is often on the next lines
+// ("googleapi: Error 403:\n<sa> does not\nhave storage.objects.create ...").
+var (
+	googleForbidden = regexp.MustCompile(`googleapi: Error 403:`)
+	googleReason    = regexp.MustCompile(`(?i:permission|forbidden|denied|does\s+not\s+have)`)
+)
 
 // applyNetworkRefusals are 403s that are not about the identity's roles.
 var applyNetworkRefusals = regexp.MustCompile(`vpcServiceControlsUniqueIdentifier|VPC Service Controls|ForbiddenByFirewall|ForbiddenByConnection|\bAuthorizationFailure\b`)
@@ -72,6 +80,15 @@ func applyRefused(out string) (bool, string) {
 	for _, re := range applyRefusals {
 		if m := re.FindString(out); m != "" {
 			return true, m
+		}
+	}
+	for _, loc := range googleForbidden.FindAllStringIndex(out, -1) {
+		para := out[loc[1]:]
+		if end := strings.Index(para, "\n\n"); end >= 0 {
+			para = para[:end]
+		}
+		if googleReason.MatchString(para) {
+			return true, strings.Join(strings.Fields(out[loc[0]:loc[1]]+" "+para), " ")
 		}
 	}
 	return false, ""

@@ -137,6 +137,30 @@ name, or a list or write is still a finding.
 Analytics workspace and the records table each carry a delete lock of their own, and that
 the proxy VM's OS disk carries `app=specplan`; on minimal each row is skipped.
 
+### Azure hardened: two addresses in one run
+
+The machine that runs the suite must be in `hardened.operator_cidrs`: the suite reads
+platform storage as the operator. From there, platform storage lets a request through to
+access control, so `TestPlatformStoresRefuseOtherNetworks` can't test the network rules,
+and the platform's Key Vault, which admits no operator range, refuses a caller's request
+with its firewall, so the callers' secret reads test the network rules and not the callers'
+permissions. Both are reported inconclusive.
+
+To make both in one run, set `SPECPLAN_AZURE_OUTSIDE_PROXY` to an HTTP proxy
+(`http://<user>:<password>@<host>:<port>`, CONNECT to port 443 is all it needs) at a public
+address outside every operator range. Then:
+
+- `TestPlatformStoresRefuseOtherNetworks` sends its requests through the proxy, and a request
+  that gets past the network rules there is a violation;
+- for the callers' secret reads, the suite admits the operator ranges to the vault's network
+  rules for the length of the run, so the request reaches access control, and restores the
+  rules exactly when it ends (an interrupted run leaves them for the next `apply` to put
+  back).
+
+Without the variable the vault is not touched. A small VM with a public address, a CONNECT
+proxy that requires a password, and an inbound rule for your address only is enough; delete it
+after the run.
+
 ## Offline tests
 
 The harness itself is tested without a deployment: the report's outcomes and counts, the

@@ -15,6 +15,13 @@ package e2e
 //	SPECPLAN_E2E_AZURE_LOCATION  default eastus
 //	SPECPLAN_E2E_AZURE_WORKDIR   keep state and outputs here between invocations
 //	SPECPLAN_E2E_AZURE_PHASES    any of apply,smoke,offboard,destroy (default all four)
+//	SPECPLAN_E2E_AZURE_NAME      the name of both roots (default specplan), so that two
+//	                             deployments can be up in one subscription
+//	SPECPLAN_E2E_AZURE_AGENT_SPONSOR  entra:<object id> of a user or a supported group: deploy
+//	                             with enable_agent_id, this sponsor for every workspace, and
+//	                             check after destroy that no blueprint or agent identity of
+//	                             the deployment is left (the tenant needs Agent ID, and the
+//	                             deployer its Graph permissions)
 //
 // With a work directory and phases, one deployment can be applied, used by the
 // conformance suite (whose environment variables the apply phase prints), and
@@ -51,6 +58,7 @@ type azureDeploy struct {
 	sub      string
 	tenant   string
 	location string
+	name     string // both roots' name
 	rest     *permcheck.AzureREST
 }
 
@@ -81,6 +89,7 @@ func newAzureDeploy(t *testing.T) *azureDeploy {
 		sub:      os.Getenv("ARM_SUBSCRIPTION_ID"),
 		tenant:   os.Getenv("ARM_TENANT_ID"),
 		location: envOr("SPECPLAN_E2E_AZURE_LOCATION", "eastus"),
+		name:     envOr("SPECPLAN_E2E_AZURE_NAME", "specplan"),
 	}
 	if d.sub == "" || d.tenant == "" || os.Getenv("ARM_CLIENT_ID") == "" || os.Getenv("ARM_CLIENT_SECRET") == "" {
 		t.Fatal("ARM_TENANT_ID, ARM_SUBSCRIPTION_ID, ARM_CLIENT_ID, and ARM_CLIENT_SECRET (the deployer) are required")
@@ -193,6 +202,34 @@ type baseline struct {
 	CustomRoles     []string `json:"custom_roles"`
 	OwnedApps       []string `json:"owned_apps"`
 	CreatedApps     []string `json:"created_apps"`
+	// Subscription-wide lists that outlive a deployment or belong to another
+	// one: soft-deleted vaults and Log Analytics workspaces (a hardened
+	// deployment's are kept 14 days), and other deployments' environments. Only
+	// what is new since the baseline is this test's.
+	DeletedVaults     []string `json:"deleted_vaults"`
+	DeletedWorkspaces []string `json:"deleted_workspaces"`
+	Environments      []string `json:"environments"`
+}
+
+// leftoverLists are the subscription-wide lists compared with the baseline
+// after destroy, by what the baseline field holds.
+func (d *azureDeploy) leftoverLists() map[string]string {
+	sub := permcheck.ARMEndpoint + "/subscriptions/" + d.sub
+	return map[string]string{
+		"soft-deleted Key Vaults":               sub + "/providers/Microsoft.KeyVault/deletedVaults?api-version=2023-07-01",
+		"soft-deleted Log Analytics workspaces": sub + "/providers/Microsoft.OperationalInsights/deletedWorkspaces?api-version=2023-09-01",
+		"Container Apps environments":           sub + "/providers/Microsoft.App/managedEnvironments?api-version=2024-03-01",
+	}
+}
+
+func (b *baseline) list(what string) *[]string {
+	switch what {
+	case "soft-deleted Key Vaults":
+		return &b.DeletedVaults
+	case "soft-deleted Log Analytics workspaces":
+		return &b.DeletedWorkspaces
+	}
+	return &b.Environments
 }
 
 func (d *azureDeploy) snapshot(ctx context.Context) baseline {
@@ -227,6 +264,17 @@ func (d *azureDeploy) snapshot(ctx context.Context) baseline {
 		b.CustomRoles = append(b.CustomRoles, strings.ToLower(r.ID))
 	}
 	b.OwnedApps = d.ownedApps(ctx)
+	for what, u := range d.leftoverLists() {
+		items, err := permcheck.List[struct {
+			ID string `json:"id"`
+		}](ctx, d.rest, u)
+		if err != nil {
+			d.t.Fatalf("listing %s: %v", what, err)
+		}
+		for _, it := range items {
+			*b.list(what) = append(*b.list(what), strings.ToLower(it.ID))
+		}
+	}
 	return b
 }
 
@@ -261,9 +309,13 @@ func (d *azureDeploy) apply() {
 		d.writeJSON("baseline.json", d.snapshot(ctx))
 	}
 
-	d.writeJSON("estate.auto.tfvars.json", map[string]any{
+	estateVars := map[string]any{
 		"subscription_id": d.sub, "tenant_id": d.tenant, "location": d.location, "conformance": true,
-	})
+	}
+	if d.name != "specplan" {
+		estateVars["name"] = d.name
+	}
+	d.writeJSON("estate.auto.tfvars.json", estateVars)
 	d.run(estateRoot, "init", "-input=false", "-no-color")
 	start := time.Now()
 	d.run(estateRoot, "apply", "-input=false", "-no-color", "-auto-approve", "-var-file="+filepath.Join(d.work, "estate.auto.tfvars.json"))
@@ -286,11 +338,26 @@ func (d *azureDeploy) apply() {
 		// The conformance suite starts 200 runs at once (SC-005).
 		"rate_limits": map[string]int{"requests_per_minute": 6000, "max_concurrent_runs": 400},
 	}
+	if d.name != "specplan" {
+		vars["name"] = d.name
+	}
 	if v := os.Getenv("SPECPLAN_E2E_AZURE_IMAGES"); v != "" {
 		vars["images"] = json.RawMessage(v)
 	}
 	if v := os.Getenv("SPECPLAN_E2E_AZURE_REGISTRY"); v != "" {
 		vars["image_registry"] = json.RawMessage(v)
+	}
+	if sponsor := os.Getenv("SPECPLAN_E2E_AZURE_AGENT_SPONSOR"); sponsor != "" {
+		var ws map[string]json.RawMessage
+		if err := json.Unmarshal(eo["workspaces"].Value, &ws); err != nil {
+			t.Fatal(err)
+		}
+		sponsors := map[string]string{}
+		for name := range ws {
+			sponsors[name] = sponsor
+		}
+		vars["enable_agent_id"] = true
+		vars["agent_sponsors"] = sponsors
 	}
 	d.writeJSON("platform.tfvars.json", vars)
 	d.run(platformRoot, "init", "-input=false", "-no-color")
@@ -508,6 +575,15 @@ func (d *azureDeploy) offboard() {
 	}
 	delete(workspaces, offboardedAzure)
 	vars["workspaces"], _ = json.Marshal(workspaces)
+	if raw, ok := vars["agent_sponsors"]; ok {
+		// Every sponsor must name a workspace.
+		var sponsors map[string]string
+		if err := json.Unmarshal(raw, &sponsors); err != nil {
+			t.Fatal(err)
+		}
+		delete(sponsors, offboardedAzure)
+		vars["agent_sponsors"], _ = json.Marshal(sponsors)
+	}
 	offVars := d.writeJSON("platform-offboarded.tfvars.json", vars)
 	start := time.Now()
 	d.run(platformRoot, "apply", "-input=false", "-no-color", "-auto-approve", "-var-file="+offVars)
@@ -529,6 +605,8 @@ func (d *azureDeploy) offboard() {
 		t.Errorf("plan after offboarding could not be made: %v", err)
 	case !offboardedRefusal(r.Code, r.Stdout+r.Stderr):
 		t.Errorf("plan of %s after %s was removed: exit %d, want a refusal\n%s\n%s", conformance.UnitFresh, offboardedAzure, r.Code, r.Stdout, r.Stderr)
+	default:
+		t.Logf("after offboarding, the developer's plan of %s is refused: exit %d: %s", conformance.UnitFresh, r.Code, firstLine(r.Stderr+r.Stdout))
 	}
 
 	// The plan identity is gone. Entra removes a managed identity's service
@@ -540,6 +618,7 @@ func (d *azureDeploy) offboard() {
 		err := d.rest.Do(ctx, http.MethodGet, permcheck.GraphEndpoint+"/servicePrincipals/"+principal+"?$select=id", nil, &sp)
 		var re *permcheck.RESTError
 		if errors.As(err, &re) && re.Status == http.StatusNotFound {
+			t.Logf("the plan identity of %s is gone from Entra (%s after the offboarding apply started)", offboardedAzure, time.Since(start).Round(time.Second))
 			break
 		}
 		if time.Now().After(deadline) {
@@ -595,6 +674,42 @@ func (d *azureDeploy) destroy() {
 	}
 	d.purgeCreatedApps(ctx, b)
 	d.checkNothingLeft(ctx, b)
+	if os.Getenv("SPECPLAN_E2E_AZURE_AGENT_SPONSOR") != "" {
+		d.checkNoAgentObjects(ctx)
+	}
+}
+
+// checkNoAgentObjects fails the test on any live Agent ID blueprint or agent
+// identity of the deployment left after the one destroy above: on 2026-11-23
+// and 2026-11-24 the blueprints outlived destroy. The deployment's objects are
+// named <name>-<workspace>-blueprint and <name>-<workspace>.
+func (d *azureDeploy) checkNoAgentObjects(ctx context.Context) {
+	t := d.t
+	prefix := d.name + "-"
+	for what, u := range map[string]string{
+		"blueprints":       permcheck.GraphEndpoint + "/applications/microsoft.graph.agentIdentityBlueprint?$select=id,displayName",
+		"agent identities": permcheck.GraphEndpoint + "/servicePrincipals/microsoft.graph.agentIdentity?$select=id,displayName",
+	} {
+		live, err := permcheck.List[struct {
+			ID          string `json:"id"`
+			DisplayName string `json:"displayName"`
+		}](ctx, d.rest, u)
+		if err != nil {
+			t.Errorf("listing %s: %v", what, err)
+			continue
+		}
+		var left []string
+		for _, o := range live {
+			if strings.HasPrefix(o.DisplayName, prefix) {
+				left = append(left, o.DisplayName)
+			}
+		}
+		if len(left) > 0 {
+			t.Errorf("%s left after one destroy: %v", what, left)
+		} else {
+			t.Logf("no live %s of the deployment after one destroy", what)
+		}
+	}
 }
 
 // purgeCreatedApps removes the applications the apply created from Entra's
@@ -665,23 +780,22 @@ func (d *azureDeploy) checkNothingLeft(ctx context.Context, b baseline) {
 	if other := minus(minus(now.OwnedApps, b.OwnedApps), b.CreatedApps); len(other) > 0 {
 		t.Logf("the deployer also owns applications this test did not create (another deployment?): %v", other)
 	}
-	sub := "/subscriptions/" + d.sub
-	for what, u := range map[string]string{
-		"soft-deleted Key Vaults":               permcheck.ARMEndpoint + sub + "/providers/Microsoft.KeyVault/deletedVaults?api-version=2023-07-01",
-		"soft-deleted Log Analytics workspaces": permcheck.ARMEndpoint + sub + "/providers/Microsoft.OperationalInsights/deletedWorkspaces?api-version=2023-09-01",
-		"Container Apps environments":           permcheck.ARMEndpoint + sub + "/providers/Microsoft.App/managedEnvironments?api-version=2024-03-01",
-	} {
-		left, err := permcheck.List[struct {
-			ID string `json:"id"`
-		}](ctx, d.rest, u)
-		if err != nil {
-			t.Errorf("listing %s: %v", what, err)
-			continue
-		}
-		if len(left) > 0 {
-			t.Errorf("%s left after destroy: %d", what, len(left))
+	// Soft-deleted items and environments are compared with the baseline too:
+	// those of an earlier deployment, or of another one still up, are not this
+	// test's.
+	for what := range d.leftoverLists() {
+		if extra := minus(*now.list(what), *b.list(what)); len(extra) > 0 {
+			t.Errorf("%s left after destroy: %v", what, extra)
 		}
 	}
+}
+
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
 }
 
 func subset(a, b []string) bool { return len(minus(a, b)) == 0 }
