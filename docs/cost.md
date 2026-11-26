@@ -376,8 +376,9 @@ estate peaked at about 0.7 vCPU and 0.32 GiB. The job keeps 2 vCPU and 4 GiB, si
 billed only while it runs. A plan that needs more memory than the warm instance has fails
 there, so raise `warm_runner_size` for a workspace with large plans
 ([decisions.md](decisions.md#gcp-the-warm-runner-is-a-worker-pool-beside-the-job-not-instead-of-it)).
-The default size itself has not run on a real deployment: the warm runs were at the job's
-size. The `warm_runners` output and
+The default size ran on a real hardened deployment on 2026-11-26, with the warm runner's
+conformance attacks; the earlier warm runs, and their timings, were at the job's size. The
+`warm_runners` output and
 `estimated_idle_cost` give the figure per deployment. These are list prices read from the
 Cloud Billing Catalog API on 2026-11-22, not a bill; the validation deployment ran its warm
 runner for about three hours ([validation-gcp.md](validation-gcp.md#the-warm-runner-2026-11-22)).

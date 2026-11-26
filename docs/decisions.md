@@ -514,8 +514,9 @@ same way on both profiles.
   refresh-only, full, and by revision, on the remote default branch's commit, and a service
   caller checking a recorded commit with no checkout
   ([validation-azure.md](validation-azure.md#cli-operations-against-the-sample-estate),
-  [validation-gcp.md](validation-gcp.md#plans-drift-checks-units-generate)). No GitHub
-  Actions caller has run one; see also the
+  [validation-gcp.md](validation-gcp.md#plans-drift-checks-units-generate)). A real GitHub
+  Actions job was refused a drift check of a commit its token does not name, on both hosts;
+  none has recorded a commit or run a drift check that succeeded. See also the
   [known limits](#known-limits-found-on-real-deployments).
 
 ## Source check
@@ -796,7 +797,8 @@ same way on both profiles.
     peak, on the sample estate). The risk: a plan that needs more than 1 GiB is stopped on
     the warm instance and fails, where the job would have run it. A workspace with large
     provider sets or large states should raise the size, up to the job's (about 72 USD).
-    The default size has not run on a real deployment.
+    The default size ran on a real hardened deployment on 2026-11-26, with the warm
+    runner's conformance attacks.
   - **A job is started for every run, warm-served or not.** The API starts the job first and
     offers the run only once Cloud Run has accepted the execution, so a lost offer, a busy
     or absent instance, or a failed publish never loses a run: the job claims it. The price
@@ -1402,6 +1404,34 @@ platform behaves today.
   401 ("issuer unavailable" in its log, "Sign in again" to the caller, which is misleading:
   signing in again does not help). On 2026-11-24 the API accepted tokens again 58 s after
   the apply ended. Change the list when nobody is planning, and retry after a minute.
+
+The run of 2026-11-26 on both hosts found these:
+
+- **On GCP, a drift check shows the hashes of an object's sensitive content.** The `google`
+  provider does not read a `google_storage_bucket_object`'s `content` back on refresh, so a
+  change to it shows only through `md5hash` and `crc32c`, which are the MD5 and CRC32C of the
+  sensitive content and are shown in clear. A short or guessable secret could be recovered
+  from them. The content itself is never shown. Keep secrets out of object content, or out
+  of the units your callers may drift-check.
+- **Generate of a secret resource emits a block that fails its own plan.** For
+  `google_secret_manager_secret_version`, the generated block sets both `secret_data` and
+  `secret_data_wo` (each from a sensitive variable), which the provider refuses together, so
+  the plan that follows generation fails ("one of `secret_data,secret_data_wo` must be
+  specified") and `iac generate` exits 1. For `azurerm_key_vault_secret` the same happens
+  with `value` and `value_wo`, and two dates are generated as empty strings. This is how
+  OpenTofu's own generation behaves for these types. The configuration is in the output and
+  the CLI says so; the secret's value is not. Keep one of the two attributes and fix what the
+  errors name.
+- **The redactor masks a secret's resource name.** In generated configuration for a
+  `google_secret_manager_secret_version`, `secret = "projects/..."` (the secret's name, not
+  its value) is shown as `[REDACTED]`, because the rule for secret-looking assignments
+  matches it. It fails closed; fill in the name yourself.
+- **A unit whose state is not onboarded gets a different refusal for a caller with one
+  workspace.** As [the CLI section of the README](../README.md#the-cli) says, `iac plan` of
+  such a unit falls back to the caller's only workspace, with a warning, so the platform
+  denies it with `location_rule` (exit 3). A caller with several workspaces is refused
+  locally with `not_onboarded` (exit 5) instead. Either way nothing is planned. A script
+  that tells the two cases apart by exit code should allow for both.
 
 ## Tool and provider versions
 

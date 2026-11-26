@@ -417,7 +417,18 @@ a key, client secret, unexpected federated credential, or (on GCP) HMAC key. The
 `tests/conformance/permcheck`. It signs in by OIDC federation with read-only rights and stores
 no secret; the comment at the top of the workflow lists the repository variables to set. Each
 job is skipped until they are set. The same checks ran against real deployments inside the
-conformance suite; the workflow itself has not been connected to a deployment yet.
+conformance suite. From GitHub, the workflow has run against a GCP deployment through a
+workload identity pool and reported no findings. Against an Azure deployment it has not run
+from GitHub: its application needs the Microsoft Graph application permission
+`Application.Read.All` with admin consent, and owning the platform's applications is not
+enough (without a Graph permission the check stops at its first Graph read with 403).
+
+GitHub may issue the OIDC tokens of a repository with a subject that carries the numeric
+IDs, `repo:<owner>@<owner id>/<repository>@<repository id>:ref:<ref>`, not the
+`repo:<owner>/<repository>:ref:<ref>` form. A federated credential or attribute condition
+written for the short form then refuses the sign-in. `gh api
+repos/<owner>/<repository>/actions/oidc/customization/sub` shows which form a repository
+uses. The Plan API itself matches a repository on its numeric IDs and is not affected.
 
 ## Planned
 

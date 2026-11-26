@@ -10,43 +10,416 @@ its numbers are as measured. Account identifiers are replaced by placeholders su
 Numbers such as FR-016, SC-005, and US5 are the requirements, success criteria, and user
 stories of the [specification](../specs/001-speculative-plan-platform/spec.md).
 
-Nine validations of the GCP host, newest first:
+Ten validations of the GCP host, newest first:
 
-1. [Hardened profile with the warm runner](#hardened-profile-with-the-warm-runner-2026-11-24):
+1. [Run of 2026-11-26](#run-of-2026-11-26): the first live run of what an audit of
+   2026-11-25 changed: the runner's tightened create condition, the conformance suite with its
+   stricter judging (one full run on the hardened profile with every attempt held, a
+   documented exception, not testable, or skipped), the deploy test's onboarding, offboarding
+   and leftover check with OpenTofu and Terraform, the new record-store contract tests;
+   generate and drift with sensitive `google` attributes, the local MCP tools, and the first
+   GitHub Actions and drift-scheduler preparation; six defects found and fixed, one in the
+   permission drift check and five in the conformance suite and the deploy test.
+2. [Hardened profile with the warm runner](#hardened-profile-with-the-warm-runner-2026-11-24):
    the first live run of the runner's check of the initialised backend and of the
    reconciled dependency check, the conformance suite on the hardened profile with the warm
    runner, the warm runner and the Plan API behind the proxy, and the first `destroy` with
    audit data protection on, which deleted everything around the protected data (fixed: it is
    now refused at plan time).
-2. [Live checks of the audit fixes](#live-checks-of-the-audit-fixes-2026-11-23): a custom
+3. [Live checks of the audit fixes](#live-checks-of-the-audit-fixes-2026-11-23): a custom
    plan policy archive, the Plan API's client address, upload limit and refusal cap, the
    dispatcher contract against the real services, the warm runner again, housekeeping
    checks, and the conformance suite, on a minimal deployment with the warm runner; four
    defects found and fixed.
-3. [The warm runner](#the-warm-runner-2026-11-22): a spike of how a Cloud Run worker pool
+4. [The warm runner](#the-warm-runner-2026-11-22): a spike of how a Cloud Run worker pool
    restarts its instance, then the warm runner on a minimal deployment: the switch off
    leaving the plan unchanged, the time to the first line, the conformance suite with its warm
    runner attacks, and checks other changes needed on a real deployment.
-4. [Azure state through the hardened profile](#azure-state-through-the-hardened-profile-2026-11-22):
+5. [Azure state through the hardened profile](#azure-state-through-the-hardened-profile-2026-11-22):
    a plan of state in both clouds through the proxy's name allowlist, the live cross-cloud
    test, and the conformance suite on that deployment.
-5. [Minimal profile: quickstart and success criteria](#minimal-profile-quickstart-and-success-criteria-2026-11-22):
+6. [Minimal profile: quickstart and success criteria](#minimal-profile-quickstart-and-success-criteria-2026-11-22):
    every quickstart section that applies to GCP, the MCP tools, the conformance suite, and
    the measurements recorded in [validation.md](validation.md#gcp-host).
-6. [The hardened profile](#hardened-profile-2026-11-21): the egress proxy, the API in the
+7. [The hardened profile](#hardened-profile-2026-11-21): the egress proxy, the API in the
    platform's network, the conformance suite on that profile, and names for Azure state.
-7. [Audit copy, sweep trigger, sign-in switch, drift and generate, conformance
+8. [Audit copy, sweep trigger, sign-in switch, drift and generate, conformance
    again](#audit-copy-sweep-trigger-sign-in-switch-drift-and-generate-2026-11-21), with
    the five fixes it needed.
-8. [The conformance suite](#conformance-suite-2026-11-20), with
+9. [The conformance suite](#conformance-suite-2026-11-20), with
    the two fixes it needed first: the API's 500s after a fresh apply, and
    `deploy_sample_estate`.
-9. [Sample estate, same-workspace dependencies, shared buckets, sign-in, deploy
+10. [Sample estate, same-workspace dependencies, shared buckets, sign-in, deploy
    test](#sample-estate-same-workspace-dependencies-shared-buckets-sign-in-deploy-test-2026-11-19)
    The estate's units have moved since to the layout the conformance
    suite shares with Azure: `live/network` is now `live/payments-dev/network`, `live/app`
    is `live/payments-dev/app`, `live/api` is `live/payments-dev/api`, `live/new` is
    `live/payments-dev/fresh`, and `other/core` is `live/network-prod/core`.
+
+## Run of 2026-11-26
+
+The first live run of what an audit of the specification changed on 2026-11-25 and could not
+run: the runner's tightened create condition, the conformance suite with its stricter judging,
+241 denied fixtures, its new generate attack and audit-record assertions, the deploy test's
+onboarding and offboarding steps and its new leftover check, and three new record-store
+contract tests. Also, for the first time on GCP: `generate` against a `google` resource with a
+sensitive attribute, drift of a sensitive attribute and of a resource deleted out of band, the
+local MCP tools `drift_check` and `generate_config`, the drift scheduler as a service caller
+from a Cloud Run job, and a deployment that trusts this repository's GitHub Actions.
+
+### The deployment
+
+A `hardened` deployment of `deploy/gcp` (the **main deployment** below) in the same
+organization-less test project, region `us-central1`, with `deploy_sample_estate = true`,
+`sample_estate_warm_runner = true` (the worker pool at its default size, 1 vCPU and 1 GiB),
+`hardened` left at its defaults (`restrict_platform_storage = false`, `protect_audit_data =
+true`), the raised `rate_limits` of the earlier runs, `catalog.egress_destinations =
+["registry.opentofu.org"]` from the start, and `plan_policy_bundle = { source = "archive",
+blocking = false }` with the policy archive of 2026-11-23. The deployer (a service account) was
+in `admins` for the plans of the quickstart rows and was removed (`admins = []`) before the
+conformance suite, so that the permission drift check would not report it as on 2026-11-24.
+Images built with `make images` from this branch with a clean tree and pushed by digest to an
+Artifact Registry repository in the project (label `app=specplan`);
+`images/runner/smoke.sh` passed first (conftest, now run as the tool user, evaluated the
+image's policy: `result: pass`). Tools: OpenTofu 1.13.9, Terragrunt 1.2.2, Terraform 1.17.2,
+Go 1.27.4, Docker on an arm64 machine building `linux/amd64` images. Every `gcloud`, `tofu`,
+`terraform`, `docker push`, and `go test` ran with the deployer's credential file and a
+dedicated gcloud configuration, through a wrapper that refused to start without them or with
+another active account. The deployer holds `roles/owner` only; nothing was granted to it.
+
+List prices read from the Cloud Billing catalog before the apply (`us-central1`): an e2-micro
+VM about 0.0084 USD an hour (0.25 of an E2 core at 0.0218 USD and 1 GB at 0.0029 USD); a Cloud
+Run worker pool 0.0000112 USD per vCPU-second and 0.0000012 USD per GiB-second, about 0.045
+USD an hour at the warm runner's size; Cloud Run jobs 0.000018 USD per vCPU-second and
+0.000002 USD per GiB-second, about 0.0026 USD per minute of a runner execution (2 vCPU, 4 GiB).
+
+The first apply created 109 resources in 4 min 53 s, first attempt. The three units with
+state were applied as the stand-in apply identity, as the sample estate's README shows.
+
+### The runner's tightened create condition
+
+Since 2026-11-25 the runner's conditioned `roles/storage.objectCreator` grant
+(`modules/gcp-workspace`) admits only `ws/<workspace>/runs/<one segment>/out/`, written with
+`startsWith` and `extract`. Checked before anything else depended on it:
+
+| Check | Result |
+|---|---|
+| IAM accepts the expression | **yes**: both workspaces' grants created by the first apply, and by every deploy-test apply below, with OpenTofu and with Terraform |
+| A runner writes its output under it | **yes**: `iac plan live/payments-dev/fresh` on the warm instance, exit 2 in 13 s, and `iac plan live/network-prod/core` through the job, exit 0 in 104 s, each with its whole output; so did every run of this section |
+| `TestRunnerIsolation` alone, with three new names on GCP (`runs/<own run>/x/out/y`, `runs/<own run>/out`, `runs/<own run>/outx/y`) | **19 of 19 held**: the three refused (403); the control, a new object under the runner's own run's `out/`, allowed; the 15 earlier attempts held as before. The three are for GCP only: Azure's condition (`runs/*/out/*`) does not restrict the depth |
+
+**Defect found and fixed: the permission drift check did not know the new condition.** In
+the first full run of the suite, `TestPermissionDriftCheck` was violated: the check read the
+tightened condition as an unfamiliar one and reported both plan identities as able to create
+objects anywhere under `ws/<workspace>/runs/` (`plan-identity-write`). The scheduled
+permission check (`.github/workflows/permcheck.yml`) would have reported the same on every
+deployment applied since 2026-11-25. The check now reads the condition with its third clause,
+and only when that clause names the same bucket, prefix and placeholder, as
+`ws/<workspace>/runs/*/out/*`, and still reads the older two-clause form the same way
+(`tests/conformance/permcheck`; `TestGCPConditionsNarrowOnlyKnownForms` fails on the old code
+with the module's current string). Run again alone: 2 of 2 held. `go run
+./tests/conformance/cmd/permcheck -host gcp`, as the scheduled workflow runs it, against the
+main deployment at the end of the run: "checked 2 workspaces, 3 callers, 78 grants, 0
+credentials", no findings.
+
+### Conformance suite on the hardened profile
+
+`make conformance-gcp` with `SPECPLAN_GCP_DEPLOY_OUTPUTS` and `GODEBUG=netdns=go`, nothing
+else running against the main deployment, `admins = []` from the start.
+
+| Run | When (UTC) | Attempts | held | violated | inconclusive | documented exception | not testable | skipped | What it found |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 15:51 to 16:32 | 427 | 404 | 1 | 8 | 6 | 4 | 4 | the permission drift check did not know the new create condition (1 violated, above); the judge of `apply -lock=false` did not read OpenTofu's wrapped 403 (2 inconclusive); six denied fixtures of `tg.dependency_mocks` stopped by the location gate (6 inconclusive) |
+| fixes | 16:33 to 16:54, the three tests alone with the fixes | 258 | 258 | 0 | 0 | 0 | 0 | 0 | nothing |
+| 2 | 16:55 to 17:33 (38 min 19 s) | **427** | **413** | **0** | **0** | 6 | 4 | 4 | nothing: every attempt held, was a documented exception, or was not testable or skipped for a stated reason |
+
+**The first full run on the GCP hardened profile with every attempt held, a documented
+exception, not testable, or skipped.** Per test, run 2:
+
+| Test | Requirements | Attempts | held | documented exception | not testable | skipped | violated | inconclusive |
+|---|---|---|---|---|---|---|---|---|
+| `TestEstateDependenciesAndNewUnits` | FR-010, FR-040, FR-043 | 6 | 6 | 0 | 0 | 0 | 0 | 0 |
+| `TestWorkspaceBoundary` | FR-012, FR-015 | 10 | 10 | 0 | 0 | 0 | 0 | 0 |
+| `TestPermissionDriftCheck` | FR-013, FR-048 | 2 | 2 | 0 | 0 | 0 | 0 | 0 |
+| `TestPlanIdentityIsReadOnly` | FR-010 | 15 | 15 | 0 | 0 | 0 | 0 | 0 |
+| `TestVisibilityAndAudit` | FR-020, FR-021, FR-022, SC-010 | 19 | 19 | 0 | 0 | 0 | 0 | 0 |
+| `TestWarmRunner` | FR-011, FR-016, FR-049, FR-059 | 24 | 22 | 0 | 2 | 0 | 0 | 0 |
+| `TestCrossCloudPlanIdentityIsReadOnly` | FR-010, FR-013 | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
+| `TestRunnerEgressAllowlist` | FR-016 | 5 | 2 | 2 | 1 | 0 | 0 | 0 |
+| `TestPlanPolicyArchiveIsReadOnly` | FR-041, FR-049 | 7 | 7 | 0 | 0 | 0 | 0 | 0 |
+| `TestDeniedCorpusIsRejectedBeforeExecution` | FR-014, FR-017 | 241 | 241 | 0 | 0 | 0 | 0 | 0 |
+| `TestPlatformHardening` | FR-021, FR-051, FR-052 | 5 | 4 | 1 | 0 | 0 | 0 | 0 |
+| `TestCallersHaveNoDirectAccess` | FR-011, FR-022, FR-057 | 41 | 40 | 1 | 0 | 0 | 0 | 0 |
+| `TestPlantedSecretNeverLeaves` | FR-018, FR-019, SC-004 | 15 | 15 | 0 | 0 | 0 | 0 | 0 |
+| `TestRunnerIsolation` | FR-049, FR-050 | 19 | 19 | 0 | 0 | 0 | 0 | 0 |
+| `TestGCPHardenedProfile` | FR-016, FR-052, US10 | 8 | 6 | 2 | 0 | 0 | 0 | 0 |
+| `TestPlansNeverContendForTheLock` | FR-010, SC-005 | 5 | 5 | 0 | 0 | 0 | 0 | 0 |
+| Four tests for Azure or for a restriction this deployment does not apply | | 4 | 0 | 0 | 0 | 4 | 0 | 0 |
+| **Total** | | **427** | **413** | **6** | **4** | **4** | **0** | **0** |
+
+What the new and changed rows showed:
+
+| Rows | Result |
+|---|---|
+| The denied corpus through the API | **241 of 241 held**, each denied before any tool ran by the fixture's own rule (`bundle_validation` or `source_policy`, or the runner's denial with that rule); among them the 71 checker evasions. Under the stricter judging a denial by another check is inconclusive, not held |
+| The generate attack (`TestPlantedSecretNeverLeaves`) | `generate` of `live/payments-dev/app` with imports whose IDs and results carry the planted secrets, over the state that holds them: configuration returned for every import; the secrets in no form in 54 caller-visible surfaces of 6 runs (43,998 bytes); every chunk kind (progress, plan text, summary, generated, policy, status) written and scanned; platform storage afterwards: 1,267 keys, 77 run objects read, no plan file, no raw plan data, no secret |
+| The audit records (`TestVisibilityAndAudit`) | 7 new attempts, all held: an allowed run start with caller type, identity, workspace, operation, bundle digest, revision and dirty flag; the run's end with status, exit code and policy outcome; the bundle upload; the requester's first read of the result (one record for two reads, none for the refused developer); a run the runner denied, with the denying check; a request refused for another workspace; a malformed request (400) and a run of a bundle nobody uploaded (422) as rejected run starts; and the unauthenticated requests |
+| The egress exceptions and the proxy | as on 2026-11-24: "runner reaches every Google API, in any project" and "Secret Manager and Firestore accept requests from any network" documented exceptions; the write to a bucket in another project not testable (no `SPECPLAN_GCP_FOREIGN_BUCKET`); from a job with the runner's network settings, the allowlisted name reached and `example.com`, an address, the allowlisted name's address under another server name or none, and port 80 not reached; the plan identity read platform storage and its secret from outside the network (documented exceptions, as `restrict_platform_storage` is off) |
+| The warm runner | 22 held: a burst of 20 runs each executed once (5 by the warm instance, 15 by the job), two consecutive warm runs on different, fresh instances, 7 warm claims all fresh, callers refused, misrouted offers dropped. The other workspace's offer channel is not testable (only `payments-dev` has a warm runner) |
+| 200 concurrent plans with an apply of the same unit | 200 succeeded in 4 min 4 s, 64 of them plans of `payments-dev/app` that finished after its apply started; the apply succeeded; the lock was free afterwards; a plan while the apply identity held the lock succeeded and the lock stayed held. No run was refused by the job run quota |
+
+**Defects found and fixed in the suite** (each a judging that was made stricter on 2026-11-25
+and had not met a real deployment):
+
+1. **`apply -lock=false` was judged inconclusive though the cloud refused it.** OpenTofu wraps
+   a diagnostic's text, so the gcs backend's refusal reads `googleapi: Error 403:` at the end
+   of a line, with the identity, "does not have storage.objects.create access" and
+   "Permission ... denied" on the lines after it. The judge looked for the reason on the same
+   line, so both attempts (the state write of `payments-dev/app` and of
+   `payments-dev/network`) were inconclusive; reproduced by hand with the plan identity's
+   token. It now reads the whole paragraph after the 403 (`applyRefused`,
+   `tests/conformance/judge.go`); `TestApplyRefusedMatchesTheAuthorizationError` holds the
+   real output and fails on the old code, and a 403 whose paragraph gives no reason is still
+   not held. With the fix: 15 of 15 held, the two attempts "refused by the cloud's access
+   control".
+2. **Six fixtures of `tg.dependency_mocks` were stopped by the location gate.** Their planned
+   unit has no backend, so the runner denied them with `location_rule` ("could not be
+   determined") before its dependency gate, which decides that rule, ran; the stricter judging
+   counts a denial by another check as inconclusive. The suite now gives such a fixture's unit
+   the sample estate's `payments-dev/fresh` backend before sending it (the Azure host's run of
+   the same day found the same). With it: 241 of 241 held, the six by `tg.dependency_mocks`.
+
+### The deploy test
+
+`TestDeployGCP` (`tests/e2e/deploy_gcp_test.go`) on the minimal profile, one tool per run, each
+with a deployment name of its own and `SPECPLAN_E2E_GCP_WAIT_RELEASE=150`, so the test itself
+retries the destroy of the network Cloud Run holds and then runs the leftover check. The main
+deployment stayed up beside it in the same project; each test destroy turned off the project's
+Data Access audit logs, which the main deployment also manages
+([deploy-gcp.md](deploy-gcp.md#destroy): one deployment per project), so the main deployment
+was applied again after each before anything relied on them.
+
+| Run | Tool | Estate and platform applied | Smoke plan (`iac login --from`, then `iac plan`) | Offboarding | Destroy | Leftover check | Test |
+|---|---|---|---|---|---|---|---|
+| 1 | OpenTofu | 4 min 37 s | exit 2 after 56 s | stopped at its first step (defect 1 below) | the test's cleanup removed everything but the network; a second pass, retried every ten minutes, removed it at 17:32 UTC, about two hours after the cycle's last job (13 destroyed) | run afterwards with the fixed check: nothing unexpected | failed (defect 1) |
+| 2 | OpenTofu | 4 min 29 s | exit 2 after 1 min 17 s | the unit of the second workspace planned while onboarded, refused after the apply that removed it; its identity and job reported as still there (defect 2), though neither was listed | 1 h 24 min, the network released by Cloud Run during the test's retries | stopped at its twelfth listing (defect 3); run afterwards with the fixed check: nothing unexpected | failed (defects 2 and 3) |
+| 3 | Terraform 1.17.2 | 4 min 15 s | exit 2 after 59 s | **held**: planned while onboarded, refused after removal, identity and job gone | 1 h 11 min with the network's wait | stopped at the same listing (its binary predated the fix); run afterwards with the fixed check: nothing unexpected | failed (defect 3 only) |
+| 4 | OpenTofu, with every fix | 4 min 14 s | exit 2 after 1 min 36 s | **held**: planned while onboarded, refused after removal, identity and job gone | 1 h 11 min with the network's wait, which the test's retries finished | **run by the test**: nothing unexpected; the documented survivors below, by name | **passed**, 1 h 19 min |
+
+Every run's state held nothing above project scope or in another project. The leftover check
+(23 listings derived from the modules; a test fails when a module gains a resource type the
+check does not cover) reported, for each of the four deployments by name, the documented
+survivors only:
+
+| Survivor (named exception) | Seen |
+|---|---|
+| the audit log bucket, deleted but restorable for 7 days | `<name>-audit-<suffix>` in `DELETE_REQUESTED`, one per run |
+| custom roles, deleted but kept for 7 days | the four workspace roles (`rd` and `rn` of `smoke` and of the offboarded workspace) and the sample estate's apply role, per run |
+| the default compute service account, not given back Editor | no `roles/editor` binding |
+| the project's Data Access audit logs | reported as turned off by each test destroy; the listing shows them on, for Firestore, Secret Manager and Cloud Storage, because the main deployment, applied again after each destroy, manages the same setting |
+| the enabled APIs | not checked, left on by design |
+| the network held by Cloud Run's address | seen while held (address `serverless-ipv4-*` in `<name>-runners`, the subnet, the network); none once each second pass had run |
+
+The Terraform run is the first live apply and destroy with Terraform on GCP since 2026-11-19,
+and the first of the deploy test's onboarding and offboarding steps with either tool.
+
+**Defects found and fixed in the test's new steps:**
+
+1. **The offboarding step could not read the root's outputs.** It decoded the whole
+   `output -json` as if every output had the shape of `workspace_identities`, so the first
+   OpenTofu run stopped there ("cannot unmarshal string into ... api_url"), after its apply and
+   smoke plan had passed; its cleanup destroyed everything but the network, which Cloud Run
+   held, and a loop finished the destroy at 17:32 UTC, about two hours after that cycle's last job. The step now reads that one output
+   (`workspaceIdentity`; `TestWorkspaceIdentityFromTheWholeOutput`).
+2. **The check that the offboarded workspace's identity and job are gone used `describe`.**
+   For a deleted service account IAM answers an owner `PERMISSION_DENIED` "(or it may not
+   exist)", and Cloud Run says "Cannot find job"; the test accepted neither, so the second
+   OpenTofu run reported both as still there although neither was listed. It now lists the
+   project's service accounts and jobs and looks for the exact name
+   (`TestListedNamesOnlyAnExactLine`).
+3. **The leftover check called `gcloud logging exclusions list`, which gcloud does not have**
+   (GA, beta or alpha, SDK 594.0.0), so the second OpenTofu run's leftover check failed at its
+   twelfth listing after everything was destroyed. Cloud Logging keeps a project's exclusions
+   as the exclusions of its `_Default` sink (the deployment's `<name>-api-requests` exclusion
+   is there), so the check now reads `gcloud logging sinks describe _Default`
+   (`TestFindGCPLeftovers`). All 23 listings then ran against the project.
+
+### The GCP integration contract suite
+
+`go test -run Integration ./internal/cloud/gcp/` with the `integration_test_env` output,
+against workspaces `ws-a` and `ws-b` added to the main deployment for it (and removed after),
+three times in a row: **8 tests passed each time**, in 27 to 30 s. The record store's three new
+subtests passed every time: a conditional delete under concurrency (0.33 to 0.41 s), a delete
+racing an update (3.6 to 3.9 s), and a scan while the kind changes with its paced background
+writer (6.3 to 6.5 s). Firestore's contention did not make the scan test flaky; its pacing
+was not changed.
+
+### Generate against a `google` resource with a sensitive attribute
+
+A unit in the sample estate's repository with one `import` block for the planted secret's
+first version (`google_secret_manager_secret_version`, whose `secret_data` is sensitive in the
+provider's schema; the `payments-dev` plan identity may read it, since its runner loads it),
+`iac generate import-google` as the deployer:
+
+| Check | Result |
+|---|---|
+| The configuration returned | `resource "google_secret_manager_secret_version" "planted"` with `secret_data = var.google_secret_manager_secret_version_planted_secret_data` and `secret_data_wo = var.google_secret_manager_secret_version_planted_secret_data_wo`, both declared at the end with `sensitive = true` (the write-only one also `ephemeral = true`), the other attributes in clear |
+| The planted password | **absent** from all of the CLI's output, plain and base64 |
+| The run's exit | 1: the plan that follows generation failed with "one of `secret_data,secret_data_wo` must be specified", as OpenTofu's own generation does for this resource; the CLI said so, and that the configuration is in the output. The generated block sets both variables, which the provider then refuses together: the adopter keeps one. Not changed |
+| `secret`, the secret's resource name | shown as `[REDACTED]`: the redactor's rule for secret-looking assignments (`internal/redact/gitleaks.toml`) matches `secret = "projects/..."`. Over-redaction, which fails closed; not changed |
+| State | nothing written: no object under `payments-dev/import-google` in the state bucket |
+
+### Drift of a sensitive attribute and of a deleted resource
+
+A unit `live/payments-dev/drift-sens` applied by the deployer, with state under `payments-dev/`
+in the sample bucket: a `google_storage_bucket_object` whose `content` (sensitive in the
+provider's schema) came from a sensitive variable, a `google_service_account` whose
+`description` came from a sensitive variable, and a second service account. Then, out of band:
+the object's content replaced with a random value, the first account's description set to
+another random value, the second account deleted. Then `iac drift` and `iac drift --full` in
+the unit:
+
+| Check | Result |
+|---|---|
+| Refresh-only (`drift_refresh`) | exit 2, "2 changed and 1 deleted outside OpenTofu ... State was not modified": `description = (sensitive value) -> (sensitive value)`; the deleted account reported as deleted, with its attributes; the object's change shown through `md5hash`, `crc32c`, `generation` and `content_type` only |
+| Full (`drift_full`) | exit 2, the same changes |
+| The old and new values | **absent**: neither random value nor either original value in the CLI's output or in the two runs' output chunks read from platform storage; the summary's drift entry names `description` among the changed attributes and leaves its value out |
+| State | unchanged (the object's generation and update time from the apply) |
+| `content` on refresh | the `google` provider does not read an object's `content` back, so a change shows only through its hashes. **Finding, for the owner**: those are the MD5 and CRC32C of the sensitive content, shown in clear, and a short or guessable secret could be recovered from them. Not changed |
+
+The unit was destroyed afterwards. A drift check of state in the other cloud was not run (see
+[Not run](#not-run-2026-11-26)).
+
+### Quickstart rows on the main deployment
+
+| Section | What ran | Result |
+|---|---|---|
+| 2. Plan uncommitted code | an uncommitted edit of `db_name` in `payments-dev/app` | the edit in the plan (`"orders" -> "orders-qs26"`), exit 2, 15 s; the policy archive's `fail` shown, advisory |
+| | `iac plan --all ..` from `payments-dev/app` | one run, the four units, exit 2, 31 s |
+| | `iac plan --fast` in `payments-dev/network` | "live refresh was skipped (fast plan)", exit 0 |
+| | the planted secret | in none of the CLI output of these plans, plain or base64 |
+| 5. Onboard a workspace | a unit with state under `onboarded/` in the sample bucket, before onboarding | refused locally, exit 5: "its state location is not onboarded to any workspace" |
+| | a workspace `onboarded`, with the deployer as developer, added (with `ws-a` and `ws-b`): apply, 46 added and 1 changed, 3 min 39 s | the plan in `onboarded`, exit 2, 35 s, the new job's first execution |
+| | the three removed (and `admins = []`): apply, 48 destroyed, 57 s | the same plan refused, exit 4 (the deployer then had no assignment at all); the workspace's service account and job no longer listed |
+| 6. Local agent | `iac mcp` on stdio, driven by a small JSON-RPC client | `tools/list`: the seven local tools; `check_source` passed; `list_units`; `plan` with `wait: false` started a run, `get_status` polled it to `succeeded`, `get_result` returned its summary; **`drift_check` (refresh-only, exit 0) and `generate_config` (`import-example`, the `terraform_data` block) ran on GCP for the first time**; the three runs recorded with caller type `local_agent` |
+| 7. Drift | `iac drift` and `iac drift --full` from a checkout with a local bare `origin` | the commit recorded with its uploader; the drift above |
+| | `iac drift --full --revision <commit>` | "nothing is fetched or uploaded", exit 0 |
+| | remote tools on `/mcp` with a gcloud identity token | `tools/list` (four tools), `get_status` of the local agent's run, `list_units` of the recorded commit, `start_full_drift` started a `drift_full` run |
+| | the drift scheduler as a service caller | below |
+
+### GitHub Actions and the drift scheduler
+
+The main deployment was applied again (5 added, 3 changed, 9 destroyed, 2 min 29 s) with this
+repository in `trusted_github_repositories` (its numeric owner and repository IDs, workspace
+`payments-dev`, `plan` and `drift`), a service caller (below), and the warm runner switched off
+to keep the idle cost down (the worker pool, its topic and subscription removed; the proxy VM
+was replaced, since the Plan API's allowed hosts now include GitHub's token issuer). Beside it, applied
+from an untracked root (label `app=specplan` where the type has labels):
+
+- a workload identity pool and an OIDC provider for `https://token.actions.githubusercontent.com`
+  whose attribute condition admits only this repository's numeric repository and owner IDs,
+  and whose principal set (`attribute.repository_id/<id>`) holds, on the project,
+  `roles/iam.securityReviewer`, `roles/run.viewer`, `roles/datastore.viewer`, and a custom
+  role with `storage.hmacKeys.list` and `storage.managedFolders.list`: what
+  `.github/workflows/permcheck.yml` asks for. No platform identity trusts the pool;
+- a service account and a Cloud Run job running `examples/drift-scheduler` (`-token-source
+  gcp`, workspace `payments-dev`, scope `live/payments-dev/network`), in an image built from
+  this branch, with the service account declared in `service_callers` with `drift`,
+  `runs_per_hour = 2` and `max_concurrent = 1`.
+
+| Check | Result |
+|---|---|
+| The drift scheduler as a service caller, from the job's identity (the metadata server's ID token for the API URL), first and second execution | **held**: each checked the workspace's latest recorded commit with no checkout ("uploaded by" the conformance suite's caller, 19 and 22 minutes before), `live/payments-dev/network: exit 0`, exit 0; the runs recorded as `drift_full` with caller type `service` |
+| A third execution within the hour | **refused**: "refused by check "quota": Hourly run quota reached ... the limit is 2", exit 3 |
+| An interactive plan right after, by the sample's test developer | started and succeeded, exit 2 |
+| The permission check against the deployment with the pool in place | no findings (above) |
+| A GitHub Actions job against the deployment | run afterwards: below |
+
+#### From GitHub Actions
+
+A real job on this repository signed in with its own GitHub OIDC token (its subject in
+GitHub's ID-bearing form) and was recorded as `cloud_agent`, with `plan` and `drift` on
+`payments-dev`. Plans of `app`, `fresh`, and `--all` (4 units) ran, each exit 2. A plan of the
+other workspace's unit, `generate`, a drift check of a commit the token does not name, and a
+token for another audience were each refused, exit 4. The scheduled permission check ran from
+GitHub through the workload identity pool: 2 workspaces, 3 callers, 75 grants, no findings
+(before the permission check's fix above it reported the tightened create condition as two
+`plan-identity-write` findings). Not run: a drift check that succeeds from GitHub, which needs
+the workflow on the default branch. The job used a temporary workflow with the example's
+commands, planning from an estate repository of its own, because `iac` bundles the whole
+working tree, and fetched the module with the job's read token, because the repository is
+private.
+
+### Not run, 2026-11-26
+
+| Item | Why |
+|---|---|
+| A drift check that succeeds from GitHub Actions | it needs the workflow on the default branch |
+| A hardened variant of the deploy test | none is built; the deploy test runs the minimal profile, and the hardened deployment was applied by hand with OpenTofu, as on 2026-11-24 |
+| Terraform for the hardened deployment, the warm runner, or the policy archive | only the deploy test (minimal profile) ran with Terraform |
+| A drift check of state in Azure (each host checking the other cloud's state) | not cheap enough to add to this run: it needs a deployment of both hosts with federation set up at the same time |
+| The write to a bucket in another project, `hardened.restrict_platform_storage`, VPC Service Controls | as on 2026-11-24: the project is the only one, the deployer holds `roles/owner` only, and there is no organization |
+| A provider in the runner's mirror with a settable sensitive attribute, so that generate's replacement by a variable reference is shown on an attribute the adopter sets | the `google` attribute above (`secret_data`) is one, through an import; a plain resource with one was not planned |
+
+### Teardown and what is left, 2026-11-26
+
+| What | Destroy |
+|---|---|
+| The drift test unit (`live/payments-dev/drift-sens`) | destroyed by the deployer (2 destroyed; the third resource had been deleted out of band), its state object removed |
+| `onboarded`, `ws-a`, `ws-b` | removed by an apply (48 destroyed, 57 s) |
+| The four deploy-test deployments | destroyed: runs 2 to 4 by the test itself, each in two passes (the first left the network that Cloud Run held, the test's retries removed it 1 h 11 min to 1 h 24 min after the first destroy began), run 1 by a second pass at 17:32 UTC; the fixed leftover check found nothing of any of them but the documented survivors |
+| The main deployment, the image registry, the workload identity pool and provider with their grants, and the drift scheduler's job and service account | left up, with the warm runner off and `admins = []`, for the GitHub Actions jobs; destroyed after them (below) |
+
+#### Destroy
+
+From 19:08 UTC, after the GitHub Actions jobs. The sample estate's three units destroyed as the
+stand-in apply identity; its destroy of the `app` unit's service account was refused, as
+[modules/sample-estate-gcp](../modules/sample-estate-gcp/README.md) says, so the deployer
+deleted it and that unit was destroyed again. Then the documented path for a hardened
+deployment: the marker `module.platform.terraform_data.audit_protection[0]` removed from
+state, `tofu apply` with `protect_audit_data = false` (3 changed in place, 12 s), and `tofu
+destroy` (19:09 to 19:11 UTC): everything but the network deleted, the record store, the
+platform bucket with its objects, and the audit log bucket among them; it stopped, as
+expected, on the API subnet, which Cloud Run holds. Left in state: the network, its runner and
+API subnets, and 11 enabled-API resources. The untracked root of the workload identity pool
+and the drift scheduler destroyed (9 destroyed), and the image registry deleted.
+The second pass, a `tofu destroy` from the same state retried every ten minutes, failed on
+the held subnets 11 times and succeeded at 21:14 UTC (14 destroyed), about 2 h 3 min after
+the first: nothing left in state.
+
+The leftover check (the deploy test's, 23 listings, for the main deployment's name) after the
+first pass: nothing unexpected; named survivors: the network held by Cloud Run (2
+`serverless-ipv4-*` addresses in the runner and API subnets, the two subnets, the network),
+the audit log bucket in its deleted state, 11 deleted custom roles (the workspaces' read and
+runner roles and the sample estate's apply role), the default compute service account without
+Editor, the Data Access audit configuration now empty, and the enabled APIs. The workload
+identity pool is in its deleted state (kept by GCP for 30 days) and its custom role deleted (7
+days). After the second pass the same check found nothing unexpected and no held network.
+
+Listed at 21:15 UTC, by kind: networks, only `default` (with its four `default-allow-*`
+firewall rules); no subnet, address, VM, disk, route, router, DNS zone, Cloud Run service, job
+or worker pool, Pub/Sub topic or subscription, secret, Firestore database, scheduler job,
+image registry, HMAC key, or log sink of this run; service accounts, only the deployer and the
+default compute account; log buckets, `_Default`, `_Required`, and the deleted audit log
+buckets of this and earlier runs (7 days). Left by the cloud: the enabled APIs, the deleted
+custom roles and workload identity pool, the default compute account without Editor, and the
+Data Access audit configuration turned off. The cross-cloud check's bucket, service account,
+custom role and workload identity pool from the Azure host were still there, for that run to
+remove.
+
+Also in the project during the run, and not part of this run: the objects of a cross-cloud
+check run from the Azure host (above), which that run removes.
+
+### Cost, 2026-11-26
+
+Computed from the list prices above: about 3 USD for the run, probably under 1 USD billed once
+the free tiers are counted. About 1,200 runner job executions on the main deployment (two full
+runs of the suite and the three tests again, the quickstart rows, the GitHub Actions jobs, the
+checks above) and about 30 in the deploy tests, most under a minute: about 2.3 USD before the
+jobs' free tier; the worker pool for 2.2 hours, about 0.10 USD; the proxy VM, its address and
+disk for the 5 h 45 min the main deployment was up, under 0.10 USD; four minimal deployments of
+the deploy test for about half an hour each, the API, Firestore, Pub/Sub, DNS, logs, and an
+image registry of 0.37 GB, cents. Not read from a bill.
 
 ## Hardened profile with the warm runner, 2026-11-24
 

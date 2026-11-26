@@ -340,8 +340,11 @@ recorded commit and was refused `plan`
 ([validation-azure.md](validation-azure.md#cli-operations-against-the-sample-estate)). An
 Entra agent identity created by the root planned and checked drift on a real deployment and
 was refused in another workspace and for `generate`
-([validation-azure.md](validation-azure.md#entra-agent-id-end-to-end)). No real GitHub
-Actions job has called a deployment, and no service caller has reached its run caps on one.
+([validation-azure.md](validation-azure.md#entra-agent-id-end-to-end)). On 2026-11-26 a
+service caller running `examples/drift-scheduler` from a VM's managed identity was refused
+by its hourly quota on the third check, and a real GitHub Actions job of a trusted repository
+planned as a cloud agent and was refused another workspace and `generate`
+([validation-azure.md](validation-azure.md#run-of-2026-11-26-hardened-profile)).
 
 To find your own object ID: `az ad signed-in-user show --query id -o tsv`. For a service
 principal: `az ad sp show --id <application id> --query id -o tsv`. For `subscription_id` and
@@ -907,11 +910,11 @@ These are not built yet, or not yet run on a real deployment. Do not rely on the
   offline, never applied to a real deployment.
 - The hardened profile's default proxy size, `Standard_B2pts_v2`: the test subscription has
   no quota for it, so the live hardened runs used `Standard_D1pls_v7`.
-- `image_mirror`, GitHub Actions callers, the
-  local MCP tools other than `plan` (`check_source`, `drift_check`, `generate_config`, and the
-  rest), and a retention pass that
-  deletes old records are built and tested on the local harness or offline, but not yet run
-  on a real deployment.
+- `image_mirror` and a retention pass that deletes old records are built and tested on the
+  local harness or offline, but not yet run on a real deployment. The scheduled permission
+  check has not run from GitHub against an Azure deployment: it needs the Microsoft Graph
+  permission `Application.Read.All` with admin consent
+  ([deploy-production.md](deploy-production.md#check-permissions-every-day)).
 
 These have run on a real deployment
 ([validation-azure.md](validation-azure.md#run-of-2026-11-21)): `iac generate`; `iac drift`
@@ -935,4 +938,11 @@ browser and with a device code
 ([validation-azure.md](validation-azure.md#run-of-2026-11-24-hardened-profile)): an agent
 identity created with `enable_agent_id` calling the deployment with its own token; `gcp_state`
 through the proxy; the proxy size quota preflight's refusal; the delete locks on the audit
-data; and the tags on the proxy VM's OS disk.
+data; and the tags on the proxy VM's OS disk. On 2026-11-26
+([validation-azure.md](validation-azure.md#run-of-2026-11-26-hardened-profile)): the full
+conformance suite on the hardened profile in one run, 450 attempts with none violated or
+inconclusive; the quickstart section by section on that profile, with every
+local MCP tool; a deployment with `enable_agent_id` applied with Terraform and destroyed in
+one pass; the deploy test's offboarding and leftover check with both tools; generate and
+drift with a real `azurerm` sensitive attribute; the drift scheduler as a service caller;
+and a GitHub Actions job as a cloud agent.

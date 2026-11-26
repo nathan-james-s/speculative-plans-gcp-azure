@@ -234,6 +234,7 @@ as held.
 **Independent Test**: quickstart.md section 7, drift rows.
 
 - [x] T084 [US7] (W2) ⚡ Spike 8: refresh-only with no submitted code against the sample estate on both clouds; decide between a platform-generated root and requiring a stored bundle; record in `docs/spikes/refresh-only.md`
+  - 2026-11-26: item 3 shown on both clouds with a real provider (a sensitive attribute changed out of band is reported as `(sensitive value)`, a deleted object as deleted, state unchanged). Item 4 shown from the Azure host for GCS state without an out-of-band change; not from the GCP host.
   - Audit 2026-11-25: items 3 and 4 of the record are still unproven on real clouds; listed in spec.md "Accepted gaps", pending the owner's confirmation.
 - [x] T085 [US7] (W2) Implement `drift_refresh` and `drift_full` in `internal/runner/drift.go`
 - [x] T086 [US7] (W3) Record commit-to-bundle mapping on upload and resolve `revision` for `drift_full` in `internal/api/runs.go`; return a clear error when no bundle is stored
@@ -249,6 +250,7 @@ as held.
 **Independent Test**: quickstart.md section 7, generate row.
 
 - [x] T089 [US8] (W2) ⚡ Spike 9: sensitive and write-only attributes in generated configuration; record in `docs/spikes/generate-config.md`
+  - 2026-11-26: generate ran with `azurerm_key_vault_secret` and `google_secret_manager_secret_version` on real clouds: the sensitive attribute became a sensitive variable reference and the value appeared nowhere. For both types the configuration OpenTofu generates then fails its own validation, which the result explains. T198 stays open for the test mirror.
   - Audit 2026-11-25: generate has run with `terraform_data` on real clouds and `random_password` locally, never with `azurerm` or `google`; listed in spec.md "Accepted gaps", pending the owner's confirmation.
 - [x] T090 [US8] (W2) Implement `generate` in `internal/runner/generate.go`: generated files stripped of comments, sensitive attributes replaced with variable references or placeholders, redacted; state never written
 - [x] T091 [US8] (W3) Enforce operation by caller type for `generate` in `internal/authz/` with the `operation_not_allowed` problem
@@ -270,12 +272,14 @@ switch.
 - [x] T096 [US9] (W3) Remote MCP endpoint in `internal/api/mcp.go` over streamable HTTP behind bearer validation: `get_status`, `get_result`, `list_units`, `start_full_drift`; no tool accepts file content
 - [x] T097 [P] [US9] (W5) Wire `trusted_github_repositories` and `service_callers` into `deploy/azure/` and `deploy/gcp/`
 - [x] T098 [US9] (W9) ⚡ Spike 11: provision an Entra Agent ID blueprint and agent identities from Terraform with both tools; record in `docs/spikes/agent-id.md`
+  - 2026-11-26: the Agent ID objects were created and destroyed with Terraform as well (a root with the module alone, and the full deploy test).
   - Audit 2026-11-25: the objects were created with OpenTofu only, not "with both tools"; listed in spec.md "Accepted gaps", pending the owner's confirmation.
   - Closed by T166 (2026-11-24): the objects were created on a real tenant on 2026-11-23 and a real agent identity token was accepted on 2026-11-24; `docs/spikes/agent-id.md` records both.
 - [x] T099 [US9] (W9) Implement `modules/azure-agent-id/` and the `enable_agent_id` and `agent_sponsors` variables in `deploy/azure/` (off by default; one agent identity per workspace with a sponsor)
 - [x] T100 [US9] (W3) Accept agent-identity tokens in `internal/auth/entra.go` (`azp` as principal, identity type claim) and map them to `cloud_agent`
 - [x] T101 [P] [US9] (W8) Add `examples/github-cloud-agent/` (workflow) and `examples/drift-scheduler/` (sample service caller)
-- [ ] T102 [US9] (W8) `tests/e2e/nonhuman_test.go` covering US9 scenarios 1–5
+- [x] T102 [US9] (W8) `tests/e2e/nonhuman_test.go` covering US9 scenarios 1–5
+  - Done 2026-11-26: a real GitHub Actions job on this repository called a real deployment of each host with its own OIDC token: recorded as `cloud_agent`, plans ran, and a plan in another workspace, `generate`, a drift check of a commit the token does not name, and a token for another audience were refused. Not run: a drift check that succeeds from GitHub (needs the workflow on the default branch); in spec.md "Accepted gaps".
   - Audit 2026-11-25: the repository is on GitHub (private). What is left needs a deployment that trusts it: a real GitHub Actions token against the API.
   - Still open 2026-11-24: a real Entra agent token and both interactive sign-ins have run; a real GitHub Actions token has not (needs the repository on GitHub, T158).
 
@@ -312,7 +316,8 @@ idle cost limit.
 - [x] T113 [P] (W10) Architecture, request-sequence, and runner-gate diagrams in `docs/diagrams/`
 - [x] T114 (W8) Measure SC-001, SC-002, and SC-005 on both hosts and record results in `docs/validation.md`
   - Closed by T157: the Azure warm clause was measured on 2026-11-23 (12 back-to-back and spaced runs, every first line within 60 s).
-- [ ] T115 (W10) Run every section of quickstart.md on both hosts and fix any drift between the docs and the product
+- [x] T115 (W10) Run every section of quickstart.md on both hosts and fix any drift between the docs and the product
+  - Done 2026-11-26: the cloud agent row ran from a real GitHub Actions job and the service caller row from a real workload identity on both hosts (the drift scheduler, including the quota refusal). Azure hardened was walked for sections 2 and 4–7; section 5 gained a sentence on a caller left with one workspace.
   - Audit 2026-11-25: left: the cloud agent row and the service caller row of section 7, on a real deployment; they no longer wait on the repository.
   - Still open 2026-11-24 with T158: the GitHub sections of the quickstart need the repository on GitHub.
 
@@ -460,6 +465,7 @@ open with T158).
   - Reviewed 2026-11-24 against the record of 2026-11-23 and the hardened run: first-line times, the warm attacks (24 held on hardened), a run during a revision change, and the held-message case are in both validation pages; the billing basis is in "Accepted gaps".
   - Done when: results are in `docs/validation.md` and `docs/validation-azure.md`; the billing basis is recorded if Cost Management shows it within the run, else listed as an accepted gap.
 - [ ] T158 (W8) ⚡ 👤 Runs that need the owner or a public repository: interactive Entra sign-in and the Google OAuth-client sign-in (T168); GitHub Actions callers, the example workflow and the scheduled permission check against a real deployment (after T181); quickstart sections never run
+  - 2026-11-26: the GitHub Actions callers ran on both hosts (see T102), with the example workflow's commands in a temporary workflow, not the example file on its own events. The permission check ran from GitHub on GCP with no findings. On Azure its sign-in succeeded but it stopped at Microsoft Graph (403): it needs `Application.Read.All` with admin consent, which is the owner's to grant; owning the applications is not enough, and the workflow header now says so. Left 👤: grant it and run once, or accept the gap.
   - Audit 2026-11-25: the repository is on GitHub (private) and CI passes; the GitHub Actions callers, the example workflow and the scheduled permission check still need a deployment that trusts it.
   - 2026-11-24: both sign-ins done (T168). Left: the GitHub Actions callers, the example workflow and the scheduled permission check, after the first push (T181).
   - Done when: each is recorded as run, or listed in spec.md "Accepted gaps" with the reason.
@@ -482,6 +488,7 @@ open with T158).
 - [x] T163 (W10) Reword cost claims to "computed from list prices on <date>"; read the bill of one idle week if a deployment is left up for T157
   - Done when: no document says "measured" for a figure that was computed.
 - [x] T164 (W9) ⚡ Azure hardened at a proxy size with quota (owner's exception, T162): deploy test, conformance with no inconclusive attempt, quickstart, with GCP state (closes T107)
+  - 2026-11-26: one full run on hardened with no inconclusive attempt (the storage network test goes through an outside proxy, `SPECPLAN_AZURE_OUTSIDE_PROXY`), and the quickstart walked on this profile. Still not run: a deploy test on the hardened profile, and the default proxy size.
   - Audit 2026-11-25: the 3 inconclusive attempts, the quickstart not walked on this profile, and no e2e deploy test on a hardened profile are in spec.md "Accepted gaps", pending the owner's confirmation.
   - Done 2026-11-24 at `Standard_D1pls_v7`. The full run had 3 inconclusive attempts (the storage network checks, run from inside the operator range); that test alone, with the operator range moved, held 4 of 4. Plans as a caller ran through the CLI; the quickstart was not walked section by section again on this profile.
   - Done when: results are in `docs/validation-azure.md`, which states the size used, its monthly cost, and that the default size has not run on a real deployment.
@@ -518,7 +525,8 @@ open with T158).
   - Done 2026-11-22. The tested floor is 1.13 for both tools (earlier versions fail on features in use, mostly in the test files); recorded in `docs/decisions.md`.
   - Done when: the field is gone with its tests, and one floor is stated everywhere and was run once with that version.
 
-- [ ] T193 (W5, W9) Azure destroy with Agent ID on: on 2026-11-23 `destroy` deleted everything else but timed out after 30 minutes waiting for the three blueprints to report deleted, and they were still live afterwards; they had to be deleted through Graph by hand. Find why (a credential on a blueprint, the delete call, or the wait) and make `destroy` remove them
+- [x] T193 (W5, W9) Azure destroy with Agent ID on: on 2026-11-23 `destroy` deleted everything else but timed out after 30 minutes waiting for the three blueprints to report deleted, and they were still live afterwards; they had to be deleted through Graph by hand. Find why (a credential on a blueprint, the delete call, or the wait) and make `destroy` remove them
+  - Done 2026-11-26: a full deployment with `enable_agent_id`, applied with Terraform, was destroyed in one pass on a real tenant (platform 33 min, estate 2.5 min), with no blueprint or agent identity left; the deploy test now fails if one survives (`SPECPLAN_E2E_AZURE_AGENT_SPONSOR`).
   - Cause found 2026-11-24: the module's retry on not-found also applied to the delete waits, so the agent identities' waits stalled until timeout and the blueprints were never reached; the destroy-time blueprint delete then made the provider's own delete fail with 404. Both removed (a `removed` block forgets the action). Shown in one pass on a real tenant on a root with the module's three objects, fresh and after an upgrade apply; the full deployment's own destroy, applied with the old code, needed four passes. An older deployment needs one apply before destroy (in `docs/deploy-azure.md`). Left: one full deploy with `enable_agent_id` destroyed in one pass.
   - Offline part done 2026-11-24: the provider deletes at a URL with the type cast before the key, which most likely does nothing; a destroy-time action now sends the documented delete first. Left: confirm on a real tenant that a deploy with Agent ID is destroyed in one pass.
   - Done when: a deploy with `enable_agent_id` is destroyed in one pass on a real tenant, or the cause is outside the platform and the manual step is in `docs/deploy-azure.md`.
@@ -570,7 +578,8 @@ left open is here.
 
 - [x] T196 Fix the defects the audit confirmed and add the tests it found missing (source check, runner, Plan API and CLI, both hosts' modules, the conformance and end-to-end suites, the version check, the release workflow)
   - Done 2026-11-25: `go build ./...`, `make test` with the real tools and the provider mirror, `make lint`, `make tf-validate` and `make tf-test` (1,298 runs, both tools) pass. Not committed at the time of writing.
-- [ ] T197 ⚡ Run on a real deployment of each host what this audit changed and could not run: the conformance suite with its stricter judging and the 241 denied fixtures, the new generate and audit-record attacks, the GCP leftover check, the onboarding and offboarding steps of both deploy tests, the three new record-store contract tests, and the GCP runner's tightened create condition (a wrong condition would stop runners writing output)
+- [x] T197 ⚡ Run on a real deployment of each host what this audit changed and could not run: the conformance suite with its stricter judging and the 241 denied fixtures, the new generate and audit-record attacks, the GCP leftover check, the onboarding and offboarding steps of both deploy tests, the three new record-store contract tests, and the GCP runner's tightened create condition (a wrong condition would stop runners writing output)
+  - Done 2026-11-26 on both hosts, hardened profile: one full conformance run each with 0 violated and 0 inconclusive (Azure 450 attempts, 448 held; GCP 427 attempts, 413 held), 241 of 241 denied fixtures, the generate and audit-record attacks, both deploy tests with onboarding and offboarding (both tools on each host), the GCP leftover check, the three record-store contract tests on the real stores, and the tightened GCP create condition (applied, runners write output, three new attacks refused). Nine defects in the suite, the deploy tests and the permission check were found and fixed with offline tests; the one in the permission check was that it did not know the tightened condition. No product code changed. Records: `docs/validation-azure.md` and `docs/validation-gcp.md`, "Run of 2026-11-26".
   - Done when: each is recorded in the validation docs, and the counts of fixtures there are updated.
 - [ ] T198 Add a provider with a settable sensitive attribute to the test mirror, so the replacement of a sensitive attribute by a variable reference is proven with a real provider (US8 scenario 2)
 - [ ] T199 Decide and close the remaining lost-run case: a claim that is written, reports an error, and cannot be read back
@@ -578,8 +587,10 @@ left open is here.
   - Done when: each is decided and recorded in `docs/decisions.md`, with a rule or a test where the decision needs one.
 - [ ] T201 Bound the unit listing: `GET /v1/units` and the remote `list_units` tool read a whole bundle into memory with no reservation
 - [ ] T202 Smaller items: a conformance attack in which one workspace's runner reads another's secret; the deploy preflight's list of rights omits queue, table and container writes, lock delete and disk actions; a way for tests to inspect a dev run's directory before it is removed; the `REGISTRY` default in the `Makefile` names the project's own registry
-- [ ] T203 Merge the documentation branch and bring the adopter docs up to this audit's changes: 241 denied fixtures on the next run, the refusal of `data "local_command"` in `docs/security-model.md`, and the open items above in the status page
+- [x] T203 Merge the documentation branch and bring the adopter docs up to this audit's changes: 241 denied fixtures on the next run, the refusal of `data "local_command"` in `docs/security-model.md`, and the open items above in the status page
+  - Done 2026-11-26: the documentation branch is merged; the adopter docs carry the 241 fixtures, the refusal of `data "local_command"`, and the results and open items of the run of 2026-11-26.
 - [ ] T204 👤 Owner confirms the entries recorded in spec.md "Accepted gaps" on 2026-11-25, or re-opens the tasks they close (T084, T089, T098, T103, T164, T195)
+  - 2026-11-26: the live run closed or narrowed several of these entries (a full conformance run on hardened, the Agent ID one-pass destroy, generate with a real provider, Terraform for the Agent ID objects); spec.md "Accepted gaps" shows what is left for the owner to confirm.
 
 ---
 

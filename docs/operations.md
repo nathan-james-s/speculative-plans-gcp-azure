@@ -141,9 +141,11 @@ can follow runs through the API's `/mcp` endpoint ([mcp.md](mcp.md)).
 Each service caller also has its own `runs_per_hour` and `max_concurrent`.
 
 The roots write cloud-agent and service-caller assignments and their offline tests check
-them. Service callers have called real deployments of both hosts, but none has reached its
-run caps there, and no real GitHub Actions job or Entra agent identity has called a
-deployment yet.
+them. Service callers have called real deployments of both hosts, and on 2026-11-26 one was
+refused by its hourly quota on each host; none has reached its concurrency cap there. An
+Entra agent identity has called a real Azure deployment, and a real GitHub Actions job has
+called a deployment of each host as a cloud agent
+([status.md](status.md#run-on-real-deployments-of-both-hosts)).
 
 ### Offboard a workspace
 

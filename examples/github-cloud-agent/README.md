@@ -65,6 +65,17 @@ command, and the Plan API checks its signature, issuer, audience, and repository
   platform does not distinguish branches, environments, or events. Limit who can push
   workflows to the repository accordingly.
 - Pull requests from forks get no OIDC token from GitHub, so they are not planned.
+- `iac` bundles the infrastructure files (`.tf`, `.hcl`, and the like) of the whole git
+  working tree, not only those under `SPECPLAN_UNITS_DIR`, and the source check refuses the
+  bundle if any of them is refused. Run the workflow in a repository that holds only code you
+  mean to plan, not one that also holds, say, test fixtures the check rejects.
+- **Installing from a private repository.** The install step fetches the platform's module
+  through the public Go proxy, which cannot read a private repository. If your copy of the
+  platform is private, set `GOPRIVATE` to its module path and give `go` a read-only token for
+  it through git's configuration. The job's own `GITHUB_TOKEN` reads only the repository the
+  workflow runs in, so a platform repository elsewhere needs a token stored as a secret. A
+  module named in `GOPRIVATE` is not checked against the Go checksum database, so set
+  `SPECPLAN_VERSION` to a full commit hash.
 
 ## Limits
 
@@ -91,8 +102,17 @@ secret, pins every action to a commit, asks for no permission beyond `contents: 
 `id-token: write`, and never runs a drift check on a pull request. The same test runs the
 commands the workflow runs (`iac plan`, `iac drift --full`) against the local development API
 with tokens shaped like GitHub's from a stand-in issuer, including a pull request's token being
-refused for a drift check. No real GitHub Actions job has run this workflow against a
-deployment yet.
+refused for a drift check.
+
+On 2026-11-26 a real GitHub Actions job ran against a deployment of each host. It used a
+temporary workflow with this workflow's commands (the same install of `iac`, the same token
+request), not this file's own events. It signed in with its own OIDC token and was recorded
+as `cloud_agent` with plan and drift in the workspace that trusts the repository. Plans of two
+units and of `--all` (four units) ran and exited 2. A plan of another workspace's unit,
+`generate`, a drift check of a commit the token does not name, and a token for another
+audience were each refused (exit 4). Not run yet: this file on its own `pull_request` and
+default-branch events, and a drift check that succeeds from GitHub, which needs the workflow
+on the default branch.
 
 See also [docs/decisions.md](../../docs/decisions.md) and
 [docs/operations.md](../../docs/operations.md#callers).

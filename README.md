@@ -69,13 +69,15 @@ published yet, so you build the two container images yourself (both deploy guide
 
 - **Run on real clouds.** Deploying and destroying, planning, drift checks, configuration
   generation, the warm runner, the hardened profile, and state in the other cloud have all
-  run on real Azure and GCP deployments. The conformance suite, which attacks each guarantee
-  on a live deployment, last ran on both hosts and both profiles between 2026-11-23 and
-  2026-11-24, with about 400 attempts on each. The violations it found on first runs were
-  fixed, or traced to the test setup, and are recorded.
-- **Tested locally or offline only.** Among others: some of the MCP tools, the check of
-  downloaded modules, the image mirror, GitHub Actions callers, the release workflow, and
-  drift checks of state in the other cloud.
+  run on real Azure and GCP deployments, and so have the MCP tools, a service caller, and a
+  real GitHub Actions job calling a deployment. The conformance suite, which attacks each
+  guarantee on a live deployment, ran on both hosts and both profiles between 2026-11-20 and
+  2026-11-26. Its latest runs, on the hardened profile of each host on 2026-11-26, had 450
+  attempts on Azure and 427 on GCP, with none violated and none inconclusive. The violations
+  it found on earlier first runs were fixed, or traced to the test setup, and are recorded.
+- **Tested locally or offline only.** Among others: the check of downloaded modules, the
+  image mirror, the release workflow, the example GitHub workflow on its own events, and
+  drift checks of state in Azure from a GCP host.
 - **Not testable with the accounts used to build it.** Regions other than East US and
   us-central1, and GCP controls that need an organization or a billing account.
 

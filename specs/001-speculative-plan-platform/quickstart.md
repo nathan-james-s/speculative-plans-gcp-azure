@@ -223,7 +223,9 @@ the new workspace's unit with `--workspace` naming the first is denied by the
 `location_rule` check, exit 3); removing the entry and applying makes requests for its units
 fail: `iac plan` in one of them exits 5 with "its state location is not onboarded to any
 workspace" (the API's `not_onboarded`), and naming the removed workspace with `--workspace`
-exits 4 (`authorization`, not assigned). Section 4's `mixed` workspace serves for this on
+exits 4 (`authorization`, not assigned). A caller left with exactly one workspace sees a
+different refusal for the plain `iac plan`: the CLI says the location is not onboarded, uses
+that one workspace, and the run is denied by `location_rule` (exit 3). Section 4's `mixed` workspace serves for this on
 Azure. If the workspace had state in the other cloud, export `crosscloud_inputs` again and
 apply the cross-cloud root after removing it, or its identity in the other cloud keeps its read
 access ([deploy/crosscloud](../../deploy/crosscloud/README.md#when-workspaces-change)).

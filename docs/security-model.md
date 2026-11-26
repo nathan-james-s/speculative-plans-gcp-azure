@@ -113,9 +113,12 @@ convenience, and the accepted exceptions, are listed in [decisions.md](decisions
 
 **Proven by attack on both hosts.** The conformance suite (`tests/conformance/`, `make
 conformance-azure`, `make conformance-gcp`) attacks each guarantee against a live deployment
-and reports every attempt. The latest run on each host and profile (2026-11-23 and
-2026-11-24) is summarised in [status.md](status.md); those runs did find violations, which
-are recorded there. The earlier results: on Azure, the minimal
+and reports every attempt. The latest run on each host and profile (2026-11-23 for the
+minimal profiles, 2026-11-26 for the hardened ones) is summarised in [status.md](status.md).
+On 2026-11-26 one full run on the hardened profile of each host had no violated and no
+inconclusive attempt (Azure: 450 attempts, 448 held; GCP: 427 attempts, 413 held, the rest
+documented exceptions, not testable, or skipped with a stated reason). The runs before them
+did find violations, which are recorded there. The earlier results: on Azure, the minimal
 profile on 2026-11-21 (275 attempts: 274 held, 1 documented exception, runner egress) and on
 2026-11-22, once as above and once more with the tests revised (277 attempts: 275 held, 1
 documented exception, 1 not testable: the cross-cloud read-only attack, with no state in the
@@ -132,13 +135,16 @@ first runs of a series, found defects and test defects; each is recorded with it
 fix in [validation-azure.md](validation-azure.md) and [validation-gcp.md](validation-gcp.md).
 The secrets test ran plan, both drift checks, and generate. The scheduled permission
 check (`.github/workflows/permcheck.yml`, rules in `tests/conformance/permcheck`) ran inside
-those suites; the workflow itself has not run, because no deployment is connected to it.
+those suites. The workflow itself ran from GitHub against a GCP deployment on 2026-11-26 with
+no findings; on Azure it has not run from GitHub, because it needs the Microsoft Graph
+permission `Application.Read.All` with admin consent
+([deploy-production.md](deploy-production.md#check-permissions-every-day)).
 
 ## Threats
 
 | Threat | From | Control | Left over |
 |---|---|---|---|
-| Code that runs a command (`run_cmd`, hooks, provisioners, `data "external"`, an `encryption` key provider) | Any caller | Denied by the source check before any tool runs. | A gap in the allowlist. The check fails closed on anything it does not know. |
+| Code that runs a command (`run_cmd`, hooks, provisioners, `data "external"`, `data "local_command"`, an `encryption` key provider) | Any caller | Denied by the source check before any tool runs; neither data source can be allowed ([decisions.md](decisions.md#a-data-source-that-runs-a-program-is-refused)). | A gap in the allowlist. The check fails closed on anything it does not know. |
 | Code that reads files outside the bundle or the environment (`file("/…")`, `..`, `get_env`) | Any caller | Denied, except names in `catalog.env_allowlist` (empty by default). | — |
 | Code that shows the source check one program and runs another, by testing where the bundle is (the text of `get_repo_root()`, `get_terragrunt_dir()`, `path.module`, and the like), or by a `disable` or `enabled` flag the check reads differently | Any caller | The check evaluates paths under a made-up root, and anything that inspects a path's text is unknown to it. Every arm of a conditional or `for` filter it cannot decide is checked; a `generate` block's contents are checked whatever `disable` says; a `dependency` is checked unless `enabled` is false in every case. Its directory functions match what `terragrunt render` reports for a unit, an included file, and a file read with `read_terragrunt_config`, and the functions it evaluates are compared with Terragrunt's on edge cases; where it cannot match one (`replace` with a `/regex/`), the value is unknown. A test runs the whole corpus at roots of different shapes and fails if any finding changes. See [decisions.md](decisions.md#the-source-check-never-relies-on-where-the-bundle-is). | Any other difference between the check's static evaluation and the real tools. Generated text that contains a relative path from a path function (`path_relative_to_include()`) is checked with the check's value of it. |
 | OpenTofu files that Terragrunt generates (`generate` and `remote_state` blocks) differing from what the source check worked out | Any caller | The source check evaluates every `generate` block's contents statically. Then, for every Terragrunt unit, with or without a `terraform.source`, the runner has Terragrunt prepare the unit's working directory with a stand-in for OpenTofu that starts nothing, and checks the files there with the OpenTofu rules before `init`; a finding denies the run (`source_policy`) before any provider starts. When Terragrunt reads a dependency's outputs from state, the stand-in starts OpenTofu in the dependency's working directory only after the runner has checked what Terragrunt generated there, and a dependency of a dependency is checked the same way. When the dependency's `remote_state` generates its backend, Terragrunt reads its outputs differently: it runs `init -get=false` and `output -json` in a new directory directly under the dependency's cache, named with random digits and holding only the backend file it generated, and removes it afterwards, so the directory can't be checked first and then allowed. The stand-in starts nothing in the first such directory: it copies it, and the runner checks its own copy of the one backend file with the OpenTofu rules. In a later such directory of that dependency the stand-in starts OpenTofu only for `init` and `output`, only when the directory holds exactly one regular `.tf` file (beside what OpenTofu's own `init` writes there), and only when that file has exactly the bytes that passed; anything else is held back and checked the same way, or denies the run. So OpenTofu never starts on generated code that has not passed the check, and no provider starts there. | Terragrunt writes the generated files again for each later command. Contents that change from one command to the next (for example on `get_terraform_command()`) are checked as they were for `init` (and, for a dependency, for `output`, or, in a temporary output directory, byte for byte); against that stands the source check, which checks every arm of a condition it cannot decide. Which state a backend names is not left to that: the source check refuses a state location that depends on the command, the time, the environment, or a dependency's outputs, and the runner compares the backend OpenTofu recorded at `init` with the approved location before anything reads state (see [decisions.md](decisions.md#the-state-location-is-the-same-for-every-command)). What state a plan identity can read at all is bounded by its read scope in the cloud. |
@@ -281,13 +287,16 @@ before.
   each. One person on one tenant and one Google account is thin evidence: the first Entra
   sign-in found that the API refused every interactive user's token, a defect no app-only
   test token could show (fixed; [validation-azure.md](validation-azure.md#interactive-sign-in-by-the-owner-2026-11-23)).
-- **Some callers validated offline only.** Service callers have called real deployments of
-  both hosts (a drift check of a recorded commit with no checkout and, on Azure, a refused
-  `plan`), but none has reached its run caps there. An Entra agent identity called a real
-  Azure deployment on 2026-11-24
-  ([validation-azure.md](validation-azure.md#entra-agent-id-end-to-end)). GitHub Actions
-  callers are covered by unit tests and offline Terraform tests, not by a real call to a
-  deployment.
+- **Some caller paths validated offline only.** Service callers have called real
+  deployments of both hosts (a drift check of a recorded commit with no checkout and, on
+  Azure, a refused `plan`), and on 2026-11-26 one was refused by its hourly quota on each
+  host; none has reached its concurrency cap there. An Entra agent identity called a real
+  Azure deployment on 2026-11-24 and 2026-11-26
+  ([validation-azure.md](validation-azure.md#entra-agent-id-end-to-end)). A real GitHub
+  Actions job called a deployment of each host on 2026-11-26: it planned in its workspace
+  and was refused another workspace, `generate`, a drift check of a commit its token does
+  not name, and a token for another audience. A drift check that succeeds from GitHub, which
+  needs the workflow on the default branch, has not run.
 - **Unit names across workspaces.** A recorded commit's unit listing returns only the units
   `iac drift` named for the workspace asked for, so other workspaces' unit names in the same
   commit are not shown. The real deployments ran before this fix, when the listing showed
@@ -314,9 +323,9 @@ in the same job is not a boundary, because containers in a job share a network n
 
 What still limits a runner on Azure minimal:
 
-- the source check, which denies `data "external"`, `data "http"` to hosts outside
-  `catalog.data_http_hosts` (empty by default), provisioners, `run_cmd`, hooks, and module
-  sources outside the allowlist;
+- the source check, which denies `data "external"`, `data "local_command"`, `data "http"` to
+  hosts outside `catalog.data_http_hosts` (empty by default), provisioners, `run_cmd`, hooks,
+  and module sources outside the allowlist;
 - providers only from the image's mirror, so no provider can be downloaded;
 - the identity, which can read only its own workspace's state and scopes.
 
@@ -566,9 +575,10 @@ itself. The ones that matter most to this page:
 - the check of downloaded modules has not been seen running on a real deployment;
 - a recorded commit's unit listing showing only the workspace's own units is covered by
   tests only;
-- drift checks of a unit whose state is in the other cloud have not run;
-- the image mirror, GitHub Actions callers, and a service caller reaching its run caps are
-  validated offline only;
+- drift checks of a unit whose state is in the other cloud have run only from an Azure host,
+  on a unit with no drift to find;
+- the image mirror and a service caller reaching its concurrency cap are validated offline
+  only, and a GitHub Actions drift check that succeeds has not run;
 - GCP controls above the project (VPC Service Controls, the organization policy
   `storage.restrictAuthTypes`) and GCP bucket IP filtering have never been tried.
 

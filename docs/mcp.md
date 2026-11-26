@@ -305,8 +305,7 @@ fails.
 ```
 
 For a resource with a sensitive attribute, the attribute and its declaration look like this
-(the shape the runner's tests check; on real deployments generation has run only for the
-sample estate's `terraform_data` import, not yet for an Azure or GCP resource):
+(the shape the runner's tests check):
 
 ```hcl
 resource "azurerm_key_vault_secret" "a" {
@@ -322,6 +321,12 @@ variable "azurerm_key_vault_secret_a_value" {
 }
 ```
 
+On real deployments of both hosts, an import of an `azurerm_key_vault_secret` and of a
+`google_secret_manager_secret_version` came back in this shape, with the value nowhere in the
+output. For both types the provider also has a write-only form of the value, and the
+generated block sets both, so the plan that follows generation fails and the run exits 1;
+keep one of the two
+([decisions.md](decisions.md#known-limits-found-on-real-deployments)).
 
 ## Remote endpoint: `/mcp`
 

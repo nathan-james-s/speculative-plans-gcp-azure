@@ -321,7 +321,10 @@ apply. See [decisions.md](decisions.md#data-sources-that-read-stored-content-or-
 **Tested how:** a service caller (a service account with `drift` in one workspace) called a
 GCP deployment with a Google ID token for the API URL and ran drift checks
 ([validation-gcp.md](validation-gcp.md#audit-copy-sweep-trigger-sign-in-switch-drift-and-generate-2026-11-21)).
-No real GitHub Actions job has called a deployment; `deploy/gcp/tests/` checks the
+On 2026-11-26 a service caller running `examples/drift-scheduler` in a Cloud Run job was
+refused by its hourly quota on the third check, and a real GitHub Actions job of a trusted
+repository planned as a cloud agent and was refused another workspace and `generate`
+([validation-gcp.md](validation-gcp.md#run-of-2026-11-26)). `deploy/gcp/tests/` checks the
 assignments offline.
 
 ## Deploy

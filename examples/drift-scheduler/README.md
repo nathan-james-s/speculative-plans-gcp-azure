@@ -99,8 +99,16 @@ reads this program's output.
 `tests/e2e/nonhuman_test.go` builds this program and runs it as a service caller against the
 local development API, with a token from a stand-in Entra issuer (`-token-source env`): it is
 told to upload first while nothing is recorded, then reports the recorded commit and its
-uploader, finds a drift, and is refused past its hourly quota. The `azure` and `gcp` token
-sources have not run on a real deployment.
+uploader, finds a drift, and is refused past its hourly quota.
+
+On 2026-11-26 both cloud token sources ran against real deployments: `azure` on a VM with a
+user-assigned managed identity, and `gcp` in a Cloud Run job with its own service account,
+each declared in `service_callers` with `drift` and an hourly quota of 2 for the test. On each
+host the first two checks of the workspace's latest recorded commit, with no checkout,
+exited 0 and named the commit and its uploader; the third within the hour was refused with
+check `quota` (exit 3), and an interactive plan started straight after ran as usual. The
+audit recorded the caller as `service`. The `max_concurrent` cap was not reached in that
+test.
 
 ## Locally
 
