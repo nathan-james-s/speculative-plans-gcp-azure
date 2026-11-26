@@ -3,7 +3,7 @@
 # examples/github-cloud-agent/speculative-plans.yml (same install, same token
 # request), on a push of this file, because the example's own events
 # (pull_request, push to the default branch) are not available on this branch.
-# Remove before merging.
+# Remove before merging. Runs once per host that has its variables set.
 #
 # Per host, repository variables LIVE_<HOST>_API_URL, _AUDIENCE, _VERSION,
 # _CATALOG, and _SED (a sed script that turns the sample estate's placeholders
@@ -128,7 +128,7 @@ jobs:
           mkdir -p "$work"
           cp -R "$ESTATE" "$work/live"
           find "$work/live" -type f \( -name '*.tf' -o -name '*.hcl' \) -exec sed -i -e "$LIVE_SED" {} +
-          ! grep -rn 'REPLACE_WITH' "$work/live"
+          ! grep -rnE 'REPLACE_WITH|SAMPLE_STATE_BUCKET|SAMPLE_PROJECT_ID' "$work/live"
           git init -q --bare -b main "$RUNNER_TEMP/estate.git"
           cd "$work"
           git init -q -b main
