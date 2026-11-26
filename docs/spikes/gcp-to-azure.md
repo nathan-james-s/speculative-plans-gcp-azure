@@ -1,5 +1,11 @@
 # Spike: Google service account to Azure from a Cloud Run job
 
+This page is a dated record of an experiment run while the platform was being designed, kept
+as the evidence behind a design decision. It is for readers who want to check that evidence;
+you do not need it to deploy or operate the platform. It describes the code, names, and
+defaults of its date, which may have changed since: current behaviour is in
+[decisions.md](../decisions.md) and the deployment guides.
+
 Date: 2026-11-21. Accounts: an organization-less GCP project (region `us-central1`) and a test
 Azure subscription (region `eastus`), both used only for this project. Tools: OpenTofu 1.13.9,
 `hashicorp/google` 7.x, `hashicorp/azurerm` 5.14.0, and in the job the runner image's tools

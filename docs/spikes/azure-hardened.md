@@ -1,5 +1,11 @@
 # Spike: Azure hardened network (service endpoints, name-allowlisting proxy VM)
 
+This page is a dated record of an experiment run while the platform was being designed, kept
+as the evidence behind a design decision. It is for readers who want to check that evidence;
+you do not need it to deploy or operate the platform. It describes the code, names, and
+defaults of its date, which may have changed since: current behaviour is in
+[decisions.md](../decisions.md) and the deployment guides.
+
 Research: [hardened profile on Azure](../../specs/001-speculative-plan-platform/research.md#r19-hardened-profile-on-azure); the implementation it led to is
 `modules/azure-hardened` (`profile = "hardened"` in `deploy/azure`). Run on 2026-11-21 in
 the project's test subscription, region `eastus`, with OpenTofu 1.13.9 and `azurerm` 5.14.0.

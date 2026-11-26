@@ -6,6 +6,13 @@ five things: where it lives, where its state lives, who deploys it, with which r
 how workload owners give it read access. Two more items cover logging access to your own
 state storage and checking the platform's permissions every day.
 
+This page is for whoever will own such a deployment. Read the deploy guide for your host
+first, and [operations.md](operations.md) for day-to-day changes. "The roots" are the two
+Terraform/OpenTofu configurations, `deploy/azure` and `deploy/gcp`; a **plan identity** is a
+workspace's read-only cloud identity; a **workload owner** is whoever owns the subscriptions
+or projects whose infrastructure is planned. What each default trades away is in
+[decisions.md](decisions.md), and the threat model in [security-model.md](security-model.md).
+
 **Status of this page.** The settings below that come from the roots (backend blocks,
 outputs, roles the roots create) are taken from the code. The CI and narrower-role recipes
 have **not** been run against this platform; they are starting points built from the roots'
@@ -250,22 +257,26 @@ the actions the deploy performs: resource groups, role assignments and role defi
 (write and delete), Container Apps environments, apps and jobs, storage accounts and their
 management policies, Key Vaults and secrets, managed identities, Log Analytics workspaces,
 diagnostic settings, resource provider registration, budgets when `budget` is set, and
-container registries and their cache rules when `image_mirror` is on. The root also creates a
-data collection rule (the audit workspace's transformation) and a Consumption Logic App (the
-sweep trigger); the preflight's list may not name their actions yet, so a narrowed role needs
-`Microsoft.Insights/dataCollectionRules/*` and `Microsoft.Logic/workflows/*` too.
+container registries and their cache rules when `image_mirror` is on, a data collection rule
+(the audit workspace's transformation), and a Consumption Logic App (the sweep trigger). On
+the hardened profile the list adds a virtual network and its subnets, a route table, network
+security groups, the proxy VM and its network interface, tags, and delete locks
+(`Microsoft.Authorization/locks/write`).
 
 A candidate split:
 
 - **Contributor** on the subscription, for every resource;
 - a **custom role** with `Microsoft.Authorization/roleAssignments/write`,
-  `roleAssignments/delete`, `roleDefinitions/write`, and `roleDefinitions/delete`, which
-  Contributor excludes. Azure lets you put a condition on this role's assignment that limits
-  which roles it may assign. The roots assign only: Storage Blob Data Contributor, Storage
+  `roleAssignments/delete`, `roleDefinitions/write`, and `roleDefinitions/delete` (and, on
+  the hardened profile, `locks/write` and `locks/delete`), which Contributor excludes.
+  Azure lets you put a condition on this role's assignment that limits which roles it may
+  assign. The roots assign only: Storage Blob Data Contributor, Storage
   Blob Data Reader, Storage Table Data Contributor, Storage Queue Data Message Sender,
   Storage Queue Data Message Processor, Storage Queue Data Reader, Reader, Key Vault Secrets
   User, AcrPull (with `image_registry` or `image_mirror`), and the custom roles the root
-  defines (the runner blob role and, with `extra_read_actions`, a plan-reader role);
+  defines (the runner blob role; with a plan policy archive, a writer and a reader role for
+  that one object; a scoped reader role for a read scope that contains the platform's
+  resource group; and, with `extra_read_actions`, a plan-reader role);
 - the Graph application permission `Application.ReadWrite.OwnedBy`, as before, plus
   `Application.Read.All` when a service caller is an Entra agent identity.
 
@@ -281,12 +292,14 @@ documents, buckets and their IAM, managed folders and their IAM, service account
 roles, project IAM members (with conditions) and audit configuration, Cloud Run services and
 jobs and job IAM, a VPC, subnet, firewall rules, a private DNS zone and records, Secret
 Manager secrets and their IAM, a log bucket, a log sink and (by default) an exclusion, a Cloud
-Scheduler job, and, with `image_mirror`, Artifact Registry repositories. A
-candidate set of predefined roles covering them: Service Usage Admin, Project IAM Admin, Role
-Administrator, Service Account Admin, Service Account User, Cloud Run Admin, Storage Admin,
-Cloud Datastore Owner, Compute Network Admin, Compute Security Admin, DNS Administrator, Secret
-Manager Admin, Logs Configuration Writer, Cloud Scheduler Admin, and (for the mirror) Artifact
-Registry Administrator. Project IAM Admin can
+Scheduler job, and, with `image_mirror`, Artifact Registry repositories; with a warm runner,
+a Cloud Run worker pool and a Pub/Sub topic and subscription with their IAM; on the hardened
+profile, the proxy VM and routes. A candidate set of predefined roles covering them: Service
+Usage Admin, Project IAM Admin, Role Administrator, Service Account Admin, Service Account
+User, Cloud Run Admin, Storage Admin, Cloud Datastore Owner, Compute Network Admin, Compute
+Security Admin, DNS Administrator, Secret Manager Admin, Logs Configuration Writer, Cloud
+Scheduler Admin, and, for the mirror, Artifact Registry Administrator; for a warm runner,
+Pub/Sub Admin; for the hardened profile, Compute Instance Admin. Project IAM Admin can
 grant any role in the project, so it is close to Owner in effect.
 
 ## Log access to your own state storage

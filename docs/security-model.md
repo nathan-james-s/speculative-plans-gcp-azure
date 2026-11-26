@@ -1,10 +1,62 @@
 # Security model
 
+This page is for anyone who wants to know what "read-only" means here and how far to trust
+it: a newcomer evaluating the design, or a security reviewer before a deployment. Read the
+[README](../README.md) first; the [glossary](glossary.md) defines the terms. The first
+section is a plain summary, and the rest is the detail behind it.
+
 A plan needs a credential that can read state, and state holds secrets in cleartext. The
 platform's job is to keep that credential, and everything it can read, on the platform, and
 to let only redacted output leave. This page says what is protected, from whom, by which
 control, and what is left over. Where a control has been tried against a real deployment,
 the evidence is linked; where it has not, that is said.
+
+## The model in plain terms
+
+**What read-only means.** Each workspace has one cloud identity, the plan identity, and its
+runner job runs as it. That identity is given reader roles and nothing else: on Azure,
+Storage Blob Data Reader on the state and Reader on the resources it plans; on GCP,
+`roles/storage.objectViewer` on the state and a custom role made only of read permissions.
+The cloud itself therefore refuses a state write, a state lock (which is a write: a blob
+lease on Azure, a lock object on GCP), and any change to a resource, whatever code the
+runner is given. The platform also passes `-lock=false` to every command so that a plan does
+not fail for want of a lock, but that flag is a convenience; the roles are the guarantee.
+Nothing in a default deployment can apply: it creates no identity with a write role. (The
+opt-in sample estate does create one, to stand in for your own apply pipeline.)
+
+**Why that is not enough, and what is added.** A read-only identity can still read every
+secret in state, so four more things have to hold:
+
+1. *Callers never get that identity.* A developer or agent holds only a sign-in token for
+   the Plan API. The API checks it on every request and looks up the caller's assignment:
+   which workspace, which operations. Callers have no role on state, storage, or secrets.
+2. *Submitted code cannot take over the runner.* Before any tool starts, the source check
+   reads every file in the bundle against allowlists and denies anything that could run a
+   command, read the environment, reach the network, or point a provider somewhere else.
+   Anything it does not recognise is denied. Providers come only from a set built into the
+   runner image.
+3. *One workspace cannot read another.* Each workspace has its own identity and its own
+   runner job. The runner works out where each unit's state really is and refuses the run
+   unless that location is registered to its own workspace (the location rule); and its
+   identity could not read another workspace's state in any case.
+4. *Secrets do not leave in the output.* Callers never see the tools' raw output. The
+   platform builds the plan text from plan data, leaves out sensitive values, replaces every
+   known secret value wherever it appears, and scans the result for anything that looks like
+   a secret ([Redaction layers](#redaction-layers)).
+
+**What is left over.** No such design is complete, and this page says where it stops. The
+largest gaps are network egress on the default profile (the
+[Azure exception](#the-azure-minimal-egress-exception), the
+[GCP exceptions](#the-gcp-minimal-exceptions)) and the [residual risks](#residual-risks)
+of redaction, such as a secret that code has deliberately transformed.
+
+The same points as rules the project holds itself to are Principles I to IV of its
+[constitution](../.specify/memory/constitution.md): read-only by construction, callers never
+see state or secrets, submitted code is untrusted, and one workspace has one identity.
+
+What to read next: [decisions.md](decisions.md) for each default that trades security for
+cost, [status.md](status.md) for what has been tried on a real cloud, and
+[deploy-production.md](deploy-production.md) before putting real state behind a deployment.
 
 Diagrams: [architecture](diagrams/architecture.md), [one request](diagrams/request-sequence.md),
 [runner gates](diagrams/runner-gates.md). The defaults that trade security for cost or
@@ -61,7 +113,9 @@ convenience, and the accepted exceptions, are listed in [decisions.md](decisions
 
 **Proven by attack on both hosts.** The conformance suite (`tests/conformance/`, `make
 conformance-azure`, `make conformance-gcp`) attacks each guarantee against a live deployment
-and reports every attempt. Its recorded results: on Azure, the minimal
+and reports every attempt. The latest run on each host and profile (2026-11-23 and
+2026-11-24) is summarised in [status.md](status.md); those runs did find violations, which
+are recorded there. The earlier results: on Azure, the minimal
 profile on 2026-11-21 (275 attempts: 274 held, 1 documented exception, runner egress) and on
 2026-11-22, once as above and once more with the tests revised (277 attempts: 275 held, 1
 documented exception, 1 not testable: the cross-cloud read-only attack, with no state in the
@@ -73,7 +127,7 @@ warm runner's attacks (303 attempts: 298 held, 2 documented exceptions, 3 not te
 the hardened profile on 2026-11-21 (285 attempts: 281 held, 4 documented exceptions) and on
 2026-11-22 with Azure state (285 attempts: 281 held, 3 documented exceptions, and 1 HMAC
 attempt inconclusive because of a test defect, which held as a documented exception when run
-again after the fix). None of these results has a violated attempt. Earlier runs, and the
+again after the fix). None of these earlier results has a violated attempt. Other runs, and the
 first runs of a series, found defects and test defects; each is recorded with its cause and
 fix in [validation-azure.md](validation-azure.md) and [validation-gcp.md](validation-gcp.md).
 The secrets test ran plan, both drift checks, and generate. The scheduled permission
@@ -167,8 +221,9 @@ before.
   condition (so other workspaces' state locations), and the subscription's activity log.
   None of these holds state, a secret, or run output. `NotActions` subtract from that one
   role only: a role granted to the identity some other way (outside this platform) with
-  those actions would give them back. Not yet shown on a real deployment: that Azure refuses
-  the subtracted actions to the custom role.
+  those actions would give them back. That Azure refuses the subtracted actions to the
+  custom role was tried on real deployments on 2026-11-23 and 2026-11-24
+  ([validation-azure.md](validation-azure.md#run-of-2026-11-24-hardened-profile)).
 - **The Azure warm runner holds the workspace identity while it waits.** With
   `workspaces.<name>.warm_runner` on, one replica of the workspace's runner runs all the
   time as the workspace's user-assigned identity, the job's, with exactly the job's access
@@ -199,9 +254,11 @@ before.
   test token could show (fixed; [validation-azure.md](validation-azure.md#interactive-sign-in-by-the-owner-2026-11-23)).
 - **Some callers validated offline only.** Service callers have called real deployments of
   both hosts (a drift check of a recorded commit with no checkout and, on Azure, a refused
-  `plan`), but none has reached its run caps there. GitHub Actions callers and Entra agent
-  identities as callers are covered by unit tests and offline Terraform tests, not by a real
-  call to a deployment.
+  `plan`), but none has reached its run caps there. An Entra agent identity called a real
+  Azure deployment on 2026-11-24
+  ([validation-azure.md](validation-azure.md#entra-agent-id-end-to-end)). GitHub Actions
+  callers are covered by unit tests and offline Terraform tests, not by a real call to a
+  deployment.
 - **Unit names across workspaces.** A recorded commit's unit listing returns only the units
   `iac drift` named for the workspace asked for, so other workspaces' unit names in the same
   commit are not shown. The real deployments ran before this fix, when the listing showed
@@ -466,76 +523,20 @@ the same ones.
 
 ## Built, not yet run on a real deployment
 
-These are built and tested on the local harness, in unit tests, or with offline Terraform
-tests, but no real deployment has exercised them yet. The specification lists the same items
-with their reasons
-([Accepted gaps](../specs/001-speculative-plan-platform/spec.md#accepted-gaps)).
+Some parts are built and tested on the local harness, in unit tests, or with offline
+Terraform tests, but no real deployment has exercised them yet; others cannot be tested with
+the accounts used to build the platform. The list is kept in one place,
+[status.md](status.md#built-tested-locally-or-offline-only), so that it cannot disagree with
+itself. The ones that matter most to this page:
 
-Not testable with the accounts used to build the platform (one Azure subscription in one
-tenant, one GCP project with no organization):
-
-- regions other than East US and us-central1;
-- token issuers other than GitHub's, and OIDC sign-in for a deploy from CI;
-- GitHub Actions callers, the example cloud-agent workflow, the scheduled permission check
-  (`.github/workflows/permcheck.yml`), the release workflow, and CI, until the repository is
-  on GitHub;
-- the Azure hardened profile at its default proxy VM size (the test subscription has no quota
-  for any burstable family; the hardened runs used another size);
-- Azure state in a subscription other than the platform's;
-- GCP bucket IP filtering (`hardened.restrict_platform_storage`), which needs a role beyond
-  Owner and is therefore off by default;
-- GCP controls above the project: VPC Service Controls, the organization policy
-  `storage.restrictAuthTypes`, an internal-only OAuth consent screen, and a budget;
-- an Entra agent identity calling a deployment (`enable_agent_id`): on a real tenant the
-  blueprints, their principals, and the agent identities were created and assigned the API's
-  caller role, but the test deployer could not add the runtime's credential to a blueprint,
-  so no agent token was issued ([spikes/agent-id.md](spikes/agent-id.md));
-- nothing further for interactive sign-in: the Entra browser and device-code flows and the
-  Google browser sign-in through your own OAuth client each ran once on a real deployment on
-  2026-11-23;
-
-Not yet run:
-
-- Terraform for live applies beyond the deploy tests on the minimal profile: the hardened
-  profiles, the warm runner, and cross-cloud state were applied with OpenTofu only;
-- the downloaded-module check; and on Azure, the way the check of files Terragrunt generates
-  now treats a dependency's temporary output directory (above), and the check of the
-  initialised backend with a real `azurerm` record: Azure ran an earlier fix of its own; on
-  GCP both ran on a hardened deployment on 2026-11-24
-  ([validation-gcp.md](validation-gcp.md#hardened-profile-with-the-warm-runner-2026-11-24));
-- the MCP tools in full (on GCP every remote tool and the local `check_source`, `plan`, and
-  `get_status` have run; on Azure the remote tools and the local `plan` tool have);
-- the image mirror (`image_mirror`) on either host;
-- the Azure warm runner (`warm_runner`): what a container restart renews, and how a queue
-  consumer competes with the job's scaler, were measured on a real deployment with a
-  stand-in container, but the runner's warm mode itself and its conformance attacks have not
-  run there; on GCP the warm runner has run on both profiles, and neither host has
-  replaced a warm instance while it ran a run;
-- on Azure, the custom reader for a read scope that contains the platform's resource group
-  (that Azure refuses the subtracted actions), the delete locks on the hardened profile's
-  audit data, the preflight's check of the proxy size's quota, the tags on the proxy VM's OS
-  disk, and the proxy VM installing security updates;
-- the Azure hardened profile beyond the conformance suite and two CLI plans, including with
-  GCP state, and drift checks of a unit whose state is in the other cloud on either host. Both
-  directions have otherwise planned end to end on real deployments: a GCP host on the
-  hardened profile planned Azure state through its proxy's name allowlist (minimal-profile GCP
-  runners reach Google APIs only, so that direction needs the hardened profile), and an Azure
-  host on the minimal profile planned GCP state through the API and a runner job
-  ([spikes/gcp-to-azure.md](spikes/gcp-to-azure.md),
-  [spikes/azure-to-gcp.md](spikes/azure-to-gcp.md));
-- a retention pass that deletes old records (passes ran without error on both hosts, but
-  nothing was old enough to delete; the record store's delete is tested against the live
-  stores), and on GCP the scheduled trigger alone finishing a run nobody read with no API
-  instance alive (on Azure it did);
-- a service caller reaching its run caps, Entra agent identities as callers, the refusal of
-  overlapping shared-container prefixes on Azure, the cap on stored refusals of a caller with
-  no assignment, the audit record of every internal error, and the first-read record written
-  before any output;
-- third-party credentials other than the sample estate's planted secret, the plan-time
-  warning for a credential mapped to a `TF_VAR_` name, `extra_read_actions`, run time limits,
-  and a blocking plan policy;
-- the unit listing of a recorded commit that names only the workspace's own units;
-- the scheduled drift caller in `examples/drift-scheduler`.
+- the check of downloaded modules has not been seen running on a real deployment;
+- a recorded commit's unit listing showing only the workspace's own units is covered by
+  tests only;
+- drift checks of a unit whose state is in the other cloud have not run;
+- the image mirror, GitHub Actions callers, and a service caller reaching its run caps are
+  validated offline only;
+- GCP controls above the project (VPC Service Controls, the organization policy
+  `storage.restrictAuthTypes`) and GCP bucket IP filtering have never been tried.
 
 Drift checks and configuration generation have run on both hosts, and the conformance
 suite's secrets test covers them there. A drift check runs on a recorded default-branch

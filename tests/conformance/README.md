@@ -6,6 +6,17 @@ leak a planted secret, cross a workspace boundary, escape the egress allowlist, 
 another run's output, read platform data with a plan identity. A guarantee that a test does
 not try to break is not counted as holding.
 
+This page is for someone who has deployed the platform
+([docs/deploy-azure.md](../../docs/deploy-azure.md) or
+[docs/deploy-gcp.md](../../docs/deploy-gcp.md)) and wants to check its guarantees on their
+own deployment, or who changes the suite. The guarantees are described in
+[docs/security-model.md](../../docs/security-model.md); the recorded runs are in
+[docs/validation-azure.md](../../docs/validation-azure.md) and
+[docs/validation-gcp.md](../../docs/validation-gcp.md). The **sample estate** is the small
+set of example units and state the suite plans (`examples/sample-estate/`); a **plan
+identity** is a workspace's read-only cloud identity; the **operator** is whoever runs the
+suite, with the deployer's credentials.
+
 The tests are host-neutral: they act through the `Host` interface (`harness.go`), which
 `azure.go` and `gcp.go` implement. With no host named, `go test ./...` runs only the
 suite's offline tests (`*_harness_test.go` and the other tests that need no deployment) and
@@ -15,16 +26,28 @@ every attack skips.
 
 The suite needs a real deployment with the sample estate, the deployer's credentials, and
 time (about 25 minutes on Azure, more on GCP). It costs money while the deployment is up, so
-it is run by hand before a release, not in CI.
+it is run by hand before a release, not in CI. On the machine that runs it you need Go, git,
+OpenTofu (`tofu`), and Terragrunt on your `PATH`, at the versions in `versions.env`. Run the
+commands from the repository root.
+
+Each `..._OUTPUTS` variable is the path of a file that holds a root's outputs as JSON, for
+example `(cd deploy/gcp && tofu output -json) > /tmp/gcp-outputs.json`. Keep those files out
+of the repository too: they name the deployment's resources, and on GCP `login_config` can
+carry an OAuth client secret you set. On Azure the sample
+estate is applied as its own root, `examples/sample-estate/azure`, before `deploy/azure`
+(with `deploy_sample_estate = false`): only that root can create the suite's test callers
+(`conformance = true`). On GCP `deploy/gcp` deploys the estate itself.
 
 | Host | Command | Inputs |
 |---|---|---|
-| Azure | `make conformance-azure` | `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID`, `ARM_CLIENT_ID`, `ARM_CLIENT_SECRET` (the deployer, Owner on the subscription); `SPECPLAN_AZURE_DEPLOY_OUTPUTS` and `SPECPLAN_AZURE_ESTATE_OUTPUTS`, the `terraform output -json` of `deploy/azure` and of `examples/sample-estate/azure` applied with `conformance = true` |
-| GCP | `make conformance-gcp` | `GOOGLE_APPLICATION_CREDENTIALS` (the deployer's service account key, Owner on the project); `SPECPLAN_GCP_DEPLOY_OUTPUTS`, the `tofu output -json` of `deploy/gcp` applied with `deploy_sample_estate = true`; optionally `SPECPLAN_GCP_FOREIGN_BUCKET` (below) |
+| Azure | `make conformance-azure` | `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID`, `ARM_CLIENT_ID`, `ARM_CLIENT_SECRET` (the deployer, Owner on the subscription); `SPECPLAN_AZURE_DEPLOY_OUTPUTS` and `SPECPLAN_AZURE_ESTATE_OUTPUTS`, files with the `terraform output -json` of `deploy/azure` and of `examples/sample-estate/azure` applied with `conformance = true` |
+| GCP | `make conformance-gcp` | `GOOGLE_APPLICATION_CREDENTIALS` (the deployer's service account key, Owner on the project); `SPECPLAN_GCP_DEPLOY_OUTPUTS`, a file with the `tofu output -json` of `deploy/gcp` applied with `deploy_sample_estate = true`; optionally `SPECPLAN_GCP_FOREIGN_BUCKET` (below) |
 
 The report is written as Markdown to `SPECPLAN_CONFORMANCE_REPORT` (default
 `conformance-report-<host>.md` in the system's temporary directory), with the same rows as
 JSON beside it. Keep reports out of the repository: they name the deployment's resources.
+`SPECPLAN_CONFORMANCE_CONCURRENCY` sets how many runs the concurrency test starts at once
+(default 200).
 
 The operator (the deployer) only prepares and inspects. Every attack is made with the
 attacked identity's own token: the suite trusts a test token issuer from the identities it

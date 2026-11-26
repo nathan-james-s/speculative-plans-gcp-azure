@@ -1,5 +1,8 @@
 # Example variables for deploy/gcp. Copy to terraform.tfvars and edit.
-# Names and IDs below are placeholders.
+# Names and IDs below are placeholders: replace each with your own, or delete the
+# entry (the workspace's read scope and credential, the GitHub repository, the
+# service caller), because the root creates grants and records for every entry.
+# "README" below is deploy/gcp/README.md.
 
 project_id = "my-specplan-project"
 region     = "us-central1"
@@ -43,8 +46,9 @@ workspaces = {
     extra_read_actions  = []
     run_timeout_minutes = 30
     # Keep one runner of this workspace waiting so a run starts in seconds: a Cloud
-    # Run worker pool, about 72 USD a month in us-central1 (docs/deploy-gcp.md,
-    # "The warm runner"). The job stays the fallback.
+    # Run worker pool, about 33 USD a month in us-central1 at its default size of
+    # 1 vCPU and 1 GiB (docs/deploy-gcp.md, "The warm runner"). The job stays the
+    # fallback.
     warm_runner = false
   }
 }

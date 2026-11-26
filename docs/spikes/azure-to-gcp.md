@@ -1,5 +1,11 @@
 # Spike: Azure managed identity to GCP from a Container Apps job
 
+This page is a dated record of an experiment run while the platform was being designed, kept
+as the evidence behind a design decision. It is for readers who want to check that evidence;
+you do not need it to deploy or operate the platform. It describes the code, names, and
+defaults of its date, which may have changed since: current behaviour is in
+[decisions.md](../decisions.md) and the deployment guides.
+
 Date: 2026-11-21. Accounts: a test Azure subscription (region `eastus`) and an
 organization-less GCP project, both used only for this project. Tools: OpenTofu 1.13.9,
 `hashicorp/azurerm` 5.14.0, `hashicorp/azuread` 3.x, `hashicorp/google` 7.x, and in the job

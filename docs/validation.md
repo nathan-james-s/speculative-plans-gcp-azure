@@ -6,6 +6,13 @@ conflict (SC-005; all three are in the
 [specification](../specs/001-speculative-plan-platform/spec.md#measurable-outcomes)), on a
 fresh deployment of each host with the commands the guides give.
 
+This page is a record for readers who want the evidence behind those numbers; you do not need
+it to deploy. Each section is dated and describes the deployment, code, and settings of that
+date, so a name or default may have changed since ("this branch" means the development branch
+of the time, whose code is now in the repository). The numbers are as measured and are not
+updated. Current defaults are in [decisions.md](decisions.md); the full record of each run is
+in [validation-azure.md](validation-azure.md) and [validation-gcp.md](validation-gcp.md).
+
 SC-002 reads: on a warm platform, the CLI reports the run accepted within 10 seconds of the
 command, and a single-unit plan of the sample estate finishes in under 4 minutes; with the
 optional warm runner switched on for a workspace, the runner's first line comes within 60

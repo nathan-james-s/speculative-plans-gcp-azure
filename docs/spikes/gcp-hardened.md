@@ -1,5 +1,11 @@
 # Spike: name-based egress for Cloud Run jobs in a project with no organization
 
+This page is a dated record of an experiment run while the platform was being designed, kept
+as the evidence behind a design decision. It is for readers who want to check that evidence;
+you do not need it to deploy or operate the platform. It describes the code, names, and
+defaults of its date, which may have changed since: current behaviour is in
+[decisions.md](../decisions.md) and the deployment guides.
+
 Date: 2026-11-21. Project: the organization-less test project used for the earlier GCP
 spikes, region `us-central1`. Tools: OpenTofu 1.13.9, `hashicorp/google` 7.46.2, the runner
 image built from the branch (its `bash`, `git`, and `getent` were the probes), and the

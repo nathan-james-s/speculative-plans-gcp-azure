@@ -1,5 +1,11 @@
 # Spike, GCP: read-only plan on GCS with a managed folder; minimal read roles
 
+This page is a dated record of an experiment run while the platform was being designed, kept
+as the evidence behind a design decision. It is for readers who want to check that evidence;
+you do not need it to deploy or operate the platform. It describes the code, names, and
+defaults of its date, which may have changed since: current behaviour is in
+[decisions.md](../decisions.md) and the deployment guides.
+
 Date: 2026-11-17 (UTC 2026-11-18). Project: a fresh, organization-less GCP project, region
 `us-central1`. Tools: OpenTofu 1.13.9, `hashicorp/google` provider 7.46.x.
 

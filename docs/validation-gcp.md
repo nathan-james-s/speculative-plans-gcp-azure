@@ -1,5 +1,15 @@
 # Validation on GCP
 
+This page is a record of what was run on real GCP deployments and what it showed, for readers
+who want the evidence behind the guarantees; you do not need it to deploy. Each section
+describes the code, names, and settings of its date, which may have changed since ("this
+branch" means the development branch of the time, whose code is now in the repository), and
+its numbers are as measured. Account identifiers are replaced by placeholders such as
+`<project>` and `<name>`. The summary of the timed measurements is in
+[validation.md](validation.md), and current defaults are in [decisions.md](decisions.md).
+Numbers such as FR-016, SC-005, and US5 are the requirements, success criteria, and user
+stories of the [specification](../specs/001-speculative-plan-platform/spec.md).
+
 Nine validations of the GCP host, newest first:
 
 1. [Hardened profile with the warm runner](#hardened-profile-with-the-warm-runner-2026-11-24):

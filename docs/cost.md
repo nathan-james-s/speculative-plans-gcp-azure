@@ -8,8 +8,16 @@ were measured (the spike and validation records in [spikes/](spikes/)). Per-plan
 **estimates** on top of that, with a low and a high case where the billed time is not
 known.
 
-The goal (success criterion SC-008) is an idle cost under 50 USD a month on every host and
-profile, ideally zero.
+This page is for whoever pays for or sizes a deployment. It uses terms from the
+[README](../README.md) and the deploy guides: a **workspace** has one **runner job** (the
+container job that runs its plans); the **profile** is `minimal` (the default) or `hardened`
+(adds a network with an egress proxy); the **sweep trigger** is the scheduled call that
+finishes runs nobody read ([operations.md](operations.md#sweeps)). The defaults that trade
+security for cost are explained in [decisions.md](decisions.md).
+
+The goal (success criterion SC-008 of the
+[specification](../specs/001-speculative-plan-platform/spec.md)) is an idle cost under
+50 USD a month on every host and profile, ideally zero.
 
 ## Summary
 

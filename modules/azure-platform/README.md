@@ -1,6 +1,9 @@
 # modules/azure-platform
 
-Shared platform resources for the Azure host, minimal profile. Used by `deploy/azure`.
+Shared platform resources for the Azure host, on both profiles. Used by `deploy/azure`. On
+the hardened profile the root also passes `network` (the subnet from `modules/azure-hardened`
+and the operator ranges), which puts the environment on that subnet and turns on the storage
+and Key Vault firewalls.
 
 | Resource | Notes |
 |---|---|

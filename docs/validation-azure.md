@@ -3,6 +3,16 @@
 Seven recorded runs, newest first. All used a test subscription used only for this project,
 region `eastus`, and the deployer's own credentials and Azure CLI configuration directory.
 
+This page is a record of what was run on real Azure deployments and what it showed, for
+readers who want the evidence behind the guarantees; you do not need it to deploy. Each run
+describes the code, names, and settings of its date, which may have changed since ("this
+branch" means the development branch of the time, whose code is now in the repository), and
+its numbers are as measured. Account identifiers are replaced by placeholders such as
+`<name>` and `<id>`. The summary of the timed measurements is in
+[validation.md](validation.md), and current defaults are in [decisions.md](decisions.md).
+Numbers such as FR-016, SC-005, and US5 are the requirements, success criteria, and user
+stories of the [specification](../specs/001-speculative-plan-platform/spec.md).
+
 ## Run of 2026-11-24, hardened profile
 
 One `hardened` deployment with every opt-in at once: the warm runner for `payments-dev`, a
@@ -55,7 +65,7 @@ the session's own; none used the deployer.
   in 22.5 s.
 - **Cross-cloud root**: `deploy/crosscloud/azure-host-gcp-state` with `crosscloud_inputs` and
   `read_scopes = { payments-dev = [<project>] }`: 18 resources in 2 min 26 s, applied with the
-  GCP deployer's credential, in the one project, beside another session's deployment there,
+  GCP deployer's credential, in the one project, beside another deployment there,
   none of whose objects it touched.
 - **The sample units**: `payments-dev/network`, `payments-dev/app`, `network-prod/core`, and
   the mixed estate's `gcp-state` unit (copied as `payments-dev/gcp-state`, state in the
@@ -1362,7 +1372,8 @@ Some of what held, from the run:
   workspace is in the platform's Log Analytics workspace (FR-021).
 
 The full report of that run, sanitized in the same way, was this page's appendix until the
-2026-11-21 run replaced it; it is in the page's git history (commit `b29dd86`).
+2026-11-21 run replaced it. It was in a commit (`b29dd86`) from before the repository was
+published, which the published history does not contain.
 
 #### Not held, and why
 

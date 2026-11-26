@@ -1,5 +1,11 @@
 # Spike, local half: sensitive and write-only attributes in generated configuration
 
+This page is a dated record of an experiment run while the platform was being designed, kept
+as the evidence behind a design decision. It is for readers who want to check that evidence;
+you do not need it to deploy or operate the platform. It describes the code, names, and
+defaults of its date, which may have changed since: current behaviour is in
+[decisions.md](../decisions.md) and the deployment guides.
+
 Date: 2026-11-20. No cloud: OpenTofu 1.13.9 and Terragrunt 1.2.2 on macOS arm64, providers
 from a local filesystem mirror. Providers: the built-in `terraform_data`, and
 `hashicorp/random` 3.9.1 from the runner image's catalog (`images/runner/providers.hcl`;

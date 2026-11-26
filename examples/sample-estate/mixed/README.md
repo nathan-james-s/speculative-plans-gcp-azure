@@ -45,6 +45,10 @@ no change for `terraform_data.marker` read the state for real.
    }
    ```
 
+   A developer is `google:<email>` on a GCP host and `entra:<object id>` on an Azure host.
+   The host root must also allow state in the other cloud: `azure_state` on a GCP host,
+   which needs `profile = "hardened"` there, or `gcp_state` on an Azure host.
+
    Then set up the other cloud for it ([deploy/crosscloud](../../../deploy/crosscloud)) and
    give the workspace read access for refresh: Reader on the resource group, and a
    plan-reader role in the bucket's project (`read_scopes` of the host root for its own

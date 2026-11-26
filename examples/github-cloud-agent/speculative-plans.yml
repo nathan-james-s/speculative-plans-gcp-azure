@@ -63,6 +63,7 @@ jobs:
           # configuration. Plans need no fetch, so pull requests keep none.
           persist-credentials: ${{ github.event_name != 'pull_request' }}
 
+      # IAC_API_URL is set above from the repository variable SPECPLAN_API_URL.
       - name: Check the repository variables
         run: |
           for v in SPECPLAN_VERSION IAC_API_URL SPECPLAN_AUDIENCE; do

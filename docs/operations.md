@@ -5,10 +5,17 @@ runners third-party credentials and extra read access, building your own images,
 matching tool versions to your CI/CD. Everything here is a change to `terraform.tfvars`
 followed by `apply`, or a rebuild of the images. Nothing is changed through the API.
 
+This page assumes you have read the [README](../README.md) and deployed with
+[deploy-azure.md](deploy-azure.md) or [deploy-gcp.md](deploy-gcp.md). "The root" below is the
+Terraform/OpenTofu configuration you applied, `deploy/azure` or `deploy/gcp`, and
+`terraform.tfvars` is the variables file in it. Before other people depend on the deployment,
+read [deploy-production.md](deploy-production.md) next.
+
 ## Workspaces
 
 A **workspace** is the unit of isolation: a set of state locations, exactly one read-only
-plan identity, one runner job, and (on Azure) one dispatch queue. Typically one team and one
+plan identity (the cloud identity its plans run as), one runner job (the container job that
+runs the plan), and (on Azure) one dispatch queue. Typically one team and one
 environment. A state location belongs to exactly one workspace.
 
 ### Onboard a workspace
@@ -41,7 +48,7 @@ What the apply creates for it:
 | Plan identity | User-assigned managed identity | Service account |
 | Runner | Container Apps job `job-<workspace>` and queue `run-<workspace>` | Cloud Run job `<name>-ws-<workspace>` |
 | State access | Storage Blob Data Reader on the container, with a path condition when there is a prefix | `roles/storage.objectViewer` on a managed folder for the prefix, or on the bucket |
-| Read scopes | Reader on each subscription or resource group | A custom role `<name>_rd_<workspace>` with control-plane read permissions in each project |
+| Read scopes | Reader on each subscription or resource group (a custom role without the actions that read platform data, where the scope contains the platform's resource group) | A custom role `<name>_rd_<workspace>` with control-plane read permissions in each project |
 | Records | Workspace record and one assignment per caller | Same |
 
 Rules the roots check at plan time:
@@ -50,10 +57,15 @@ Rules the roots check at plan time:
 - At least one state location per workspace.
 - No two locations overlap: in the same container or bucket, neither prefix may start with
   the other, and an empty prefix covers everything.
-- On GCP a prefix is empty or ends in `/`.
-- On Azure every state account must be in the deployment's subscription; on GCP a location
-  is `gcs`, or `azurerm` when `azure_state` is set ([State in
-  Azure](deploy-gcp.md#state-in-azure)).
+- On both hosts a prefix is empty or ends in `/`, with no leading `/` and no `..`.
+- On Azure a location is `azurerm`, or `gcs` when `gcp_state` is set
+  ([deploy/crosscloud](../deploy/crosscloud/README.md)). A state account is taken to be in
+  the deployment's subscription unless the location names another subscription of the same
+  tenant with `subscription_id`; the root then grants nothing for it, and that subscription's
+  owner grants the read access ([State in other subscriptions or
+  projects](deploy-production.md#state-in-other-subscriptions-or-projects); not yet run on a
+  real deployment). On GCP a location is `gcs`, or `azurerm` when `azure_state` is set
+  ([State in Azure](deploy-gcp.md#state-in-azure)).
 - Principals are lowercase: `entra:<object id>` on Azure; `google:<email>` on GCP. One
   assignment per principal and workspace.
 - `run_timeout_minutes` is a whole number from 5 to 120.
@@ -63,7 +75,7 @@ that is not registered to any workspace makes the CLI say "not onboarded"; the r
 denies the run with check `location_rule`.
 
 **Shared containers and buckets.** A prefix lets several workspaces share one container or
-bucket, each reading only its own keys. End each prefix with `/` (required on GCP; on Azure a
+bucket, each reading only its own keys. End each prefix with `/` (both roots require it: a
 prefix like `team` would also cover `team-b/`). A prefix was used in both real end-to-end
 checks. On Azure the path condition also allows list requests whose prefix is inside the
 location, because `tofu init` lists blobs; the root and each workspace module refuse
@@ -79,7 +91,7 @@ uniform bucket-level access, and the root refuses overlapping locations at plan 
 | Developer | `workspaces.<name>.developers` | `plan`, `drift`, `generate` |
 | Local AI agent | Nothing extra: a developer's agent, recorded as `local_agent` | Same as the developer |
 | Cloud agent (GitHub Actions) | `trusted_github_repositories`, by GitHub's numeric owner and repository IDs | `plan` and/or `drift` only |
-| Service caller | `service_callers`, with `runs_per_hour` and `max_concurrent` | `plan` and/or `drift` only |
+| Service caller (a non-human identity, such as a scheduled job's) | `service_callers`, with `runs_per_hour` and `max_concurrent` | `plan` and/or `drift` only |
 | Entra agent identity (Azure host) | `service_callers` as `entra:agent:<client id>`, with a quota; recorded as a cloud agent | `plan` and/or `drift` only |
 | Admin | `admins` | Sees every run |
 
@@ -189,8 +201,9 @@ must read its credentials from environment variables. To feed an input variable 
 `TF_VAR_<name>`, where `<name>` is the variable's name in any case (for example
 `TF_VAR_db_password`). Other names must be UPPER_CASE.
 
-On Azure, `deploy/azure` warns at plan time (the check `third_party_credentials_as_tf_var`)
-for each credential mapped to a `TF_VAR_` name, naming the workspace and the secret: any
+Both roots warn at plan time (the check `third_party_credentials_as_tf_var` in `deploy/azure`,
+`tf_var_credentials` in `deploy/gcp`) for each credential mapped to a `TF_VAR_` name, naming
+the workspace and the variable (and, on Azure, the secret): any
 developer of that workspace can read such a value in plan output, because the code they
 submit can copy the variable into an output or a resource argument, transformed so that
 redaction no longer recognizes it. A provider's own environment variable can't be read from
@@ -267,8 +280,9 @@ fails `init`, and one in the mirror but not the catalog is denied by the source 
 `tests/consistency/catalog_test.go` checks that both roots' default catalog matches the
 mirror file.
 
-Units must use exactly the mirrored versions. For example the mirror has
-`hashicorp/google` 8.12.0, so a unit that requires `< 8.0` fails.
+Units must use exactly the mirrored versions. The mirror has one version of each provider
+(listed in `providers.hcl`), so a unit whose version constraint excludes that version fails
+`init`.
 
 Each provider package is pinned by SHA-256 in
 [`images/runner/providers.lock.hcl`](../images/runner/providers.lock.hcl), an OpenTofu lock
@@ -556,7 +570,7 @@ These run on your machine and, on every pull request, in CI. None needs a cloud 
 - `make test-root`: the check that the runner starts untrusted tools as the tool user and
   never as root. It needs root, so it runs in a root container (Docker).
 - `make lint`, `make policy-test`, `make tf-validate` (every Terraform root, with OpenTofu
-  and Terraform), and `make tf-test` (the modules' offline tests, mocked providers).
+  and Terraform), and `make tf-test` (the roots' and modules' offline tests, mocked providers).
 - `make runner-smoke`: builds the runner image, checking every download against its pin, and
   plans a sample unit inside it with no network. CI also builds the Plan API image.
 

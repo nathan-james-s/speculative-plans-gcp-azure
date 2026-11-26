@@ -1,7 +1,13 @@
 # GitHub Actions as a cloud agent
 
 [`speculative-plans.yml`](speculative-plans.yml) is a workflow for the repository that holds
-your OpenTofu/Terragrunt code. It calls the Plan API with the job's own GitHub OIDC token:
+your OpenTofu/Terragrunt code. It calls the Plan API with the job's own GitHub OIDC token (a
+short-lived signed token GitHub issues to a workflow job). A **cloud agent** is the
+platform's caller type for such a job: it may plan and check drift in the workspaces the
+deployment assigns to its repository. You need a deployment
+([docs/deploy-azure.md](../../docs/deploy-azure.md) or
+[docs/deploy-gcp.md](../../docs/deploy-gcp.md)) with a workspace, and the right to change its
+variables and apply.
 
 | Event | What it runs |
 |---|---|
@@ -40,8 +46,8 @@ command, and the Plan API checks its signature, issuer, audience, and repository
    |---|---|
    | `SPECPLAN_API_URL` | The deployment's `api_url` output. |
    | `SPECPLAN_AUDIENCE` | Azure host: `api://<API client id>` (the `scope` in `login_config` without `/access_as_user`). GCP host: the API URL. |
-   | `SPECPLAN_VERSION` | The platform release (tag) or commit your deployment runs. `iac` is installed from it, and the OpenTofu and Terragrunt versions are read from its `versions.env`. |
-   | `SPECPLAN_UNITS_DIR` | The directory whose units to plan and check, relative to the repository root. Default: the whole repository. |
+   | `SPECPLAN_VERSION` | The platform release (tag) or commit your deployment runs; until a release is published, the full commit hash your images were built from. `iac` is installed from it, and the OpenTofu and Terragrunt versions are read from its `versions.env`. |
+   | `SPECPLAN_UNITS_DIR` | Optional: the directory whose units to plan and check, relative to the repository root. Default: the whole repository. |
    | `SPECPLAN_CATALOG` | Optional: the `catalog` from `login_config`, as JSON, so the local source check accepts what the platform accepts. Without it the local check is the strictest. |
 
 3. **Copy the workflow** to `.github/workflows/speculative-plans.yml`. Change `branches:
