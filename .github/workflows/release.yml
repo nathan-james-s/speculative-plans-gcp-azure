@@ -42,7 +42,7 @@ jobs:
         run: git merge-base --is-ancestor "$GITHUB_SHA" "origin/$DEFAULT_BRANCH"
       - name: Load pinned versions
         run: grep -v '^#' versions.env >> "$GITHUB_ENV"
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
       - name: Install OpenTofu, Terragrunt, conftest, and gitleaks (checked against versions.env)
@@ -164,7 +164,7 @@ jobs:
           persist-credentials: false
       - name: Load pinned versions
         run: grep -v '^#' versions.env >> "$GITHUB_ENV"
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
       - name: Build iac for each platform
