@@ -3,6 +3,16 @@
 Seven recorded runs, newest first. All used a test subscription used only for this project,
 region `eastus`, and the deployer's own credentials and Azure CLI configuration directory.
 
+This page is a record of what was run on real Azure deployments and what it showed, for
+readers who want the evidence behind the guarantees; you do not need it to deploy. Each run
+describes the code, names, and settings of its date, which may have changed since ("this
+branch" means the development branch of the time, whose code is now in the repository), and
+its numbers are as measured. Account identifiers are replaced by placeholders such as
+`<name>` and `<id>`. The summary of the timed measurements is in
+[validation.md](validation.md), and current defaults are in [decisions.md](decisions.md).
+Numbers such as FR-016, SC-005, and US5 are the requirements, success criteria, and user
+stories of the [specification](../specs/001-speculative-plan-platform/spec.md).
+
 ## Run of 2026-11-24, hardened profile
 
 One `hardened` deployment with every opt-in at once: the warm runner for `payments-dev`, a
@@ -19,8 +29,8 @@ and the estate's repository were kept outside the repository. Every Azure comman
 a wrapper that loaded the deployer's credentials and refused to start unless the Azure CLI was
 signed in as the deployer; every Google command through one that refused unless gcloud used
 the GCP deployer's service account in its own configuration directory. Calls to the API used
-the conformance estate's test callers or the agent identity, with tokens from test issuers of
-the session's own; none used the deployer.
+the conformance estate's test callers or the agent identity, with tokens from test issuers
+created for the run; none used the deployer.
 
 ### The deployment
 
@@ -47,7 +57,7 @@ the session's own; none used the deployer.
   month**. The default size has still not run on a real deployment.
 - **Apply**: 139 resources. The first apply created 117 in 9 min 48 s (the Container Apps
   environment 2 min 42 s, after the proxy VM and its 180 s boot wait) and stopped on two
-  errors: the three blueprints (`403 Authorization_RequestDenied`: this session's own
+  errors: the three blueprints (`403 Authorization_RequestDenied`: the run's own
   variables named a sponsor that was not the group; a blueprint with the right sponsor was
   created at once, and one with none was refused `400 "No sponsor specified"`), and the proxy
   OS disk's tags ([defect 1](#defects-found-and-fixed-2026-11-24)). The second apply added
@@ -55,7 +65,7 @@ the session's own; none used the deployer.
   in 22.5 s.
 - **Cross-cloud root**: `deploy/crosscloud/azure-host-gcp-state` with `crosscloud_inputs` and
   `read_scopes = { payments-dev = [<project>] }`: 18 resources in 2 min 26 s, applied with the
-  GCP deployer's credential, in the one project, beside another session's deployment there,
+  GCP deployer's credential, in the one project, beside another deployment there,
   none of whose objects it touched.
 - **The sample units**: `payments-dev/network`, `payments-dev/app`, `network-prod/core`, and
   the mixed estate's `gcp-state` unit (copied as `payments-dev/gcp-state`, state in the
@@ -161,7 +171,7 @@ left violated or inconclusive.
 
 | Step | Result |
 |---|---|
-| Federated credential on `payments-dev`'s blueprint, as the deployer | `POST https://graph.microsoft.com/v1.0/applications/<blueprint object id>/federatedIdentityCredentials` (no type cast), issuer a test issuer of the session's own, audience `api://AzureADTokenExchange`: **201** in 0.7 s. The deployer now holds `AgentIdentityBlueprint.AddRemoveCreds.All` (its fresh Graph token listed it with the nine Agent ID permissions and `Application.ReadWrite.OwnedBy`). A list straight after returned no credential; a few minutes later, on `v1.0`, `beta`, and with the cast, it returned it |
+| Federated credential on `payments-dev`'s blueprint, as the deployer | `POST https://graph.microsoft.com/v1.0/applications/<blueprint object id>/federatedIdentityCredentials` (no type cast), issuer a test issuer created for the run, audience `api://AzureADTokenExchange`: **201** in 0.7 s. The deployer now holds `AgentIdentityBlueprint.AddRemoveCreds.All` (its fresh Graph token listed it with the nine Agent ID permissions and `Application.ReadWrite.OwnedBy`). A list straight after returned no credential; a few minutes later, on `v1.0`, `beta`, and with the cast, it returned it |
 | A token as the agent identity, acting on its own | the documented two steps: the blueprint signs in with the federated credential for `api://AzureADTokenExchange/.default` with `fmi_path` set to the agent identity's client ID, and the agent identity uses that token as its client assertion for `api://<API client id>/.default`. Issued at the first attempt |
 | The token's claims | names: `aio aud azp azpacr exp iat idtyp iss nbf oid rh roles sub tid uti ver xms_act_fct xms_ftd xms_sub_fct`. Values: `idtyp = app`, `xms_act_fct = "9 3 11"`, `xms_sub_fct = "11 3 9"`, `ver = 2.0`, `roles = [caller]`, `azpacr = 2`; `azp` is the agent identity's client ID, `oid` and `sub` its service principal's object ID; **no `appid`** (a v2 token) and **no parent-application claim** (`xms_par_app_azp` was absent). `internal/auth/entra.go` reads `azp` (or `appid`), the two facet claims (facet 11 in both), `idtyp`, and `oid`, and nothing else: the token was accepted as it is, and no change was needed |
 | `iac whoami` | `entra:agent:<client id>`, caller type `cloud_agent`, `payments-dev: plan, drift`. **Held** |
@@ -273,7 +283,7 @@ digest to a Basic registry in its own resource group. State, variables, logs, re
 copy of the estate's units were kept outside the repository. Every Azure command ran through
 a wrapper that loaded the deployer's credentials and refused to start unless the Azure CLI
 was signed in as the deployer. Calls to the API used the conformance estate's test callers,
-whose tokens came from a test issuer of the session's own (the mechanism the suite uses);
+whose tokens came from a test issuer created for the run (the mechanism the suite uses);
 none used the deployer.
 
 ### The deployment
@@ -438,7 +448,7 @@ and was removed at 16:33:10. For about 40 s both revisions had an instance polli
 (the run claim keeps each run to one runner). So a settings change reaches every run only once
 the old revision's replica is gone, here within a minute.
 
-**A runner stopped between receive and claim.** The session held `payments-dev`'s next
+**A runner stopped between receive and claim.** The test held `payments-dev`'s next
 dispatch message for 30 s as the workspace's plan identity, as a runner does before it
 claims, and never claimed or deleted it: the instance it stands for stopped. The queue's
 approximate message count stayed 1 while the message was hidden, and the job's scaler started
@@ -602,7 +612,7 @@ identities, a data collection rule), the estate's two resource groups (8 resourc
 units' managed identity among them), the registry's resource group, four custom roles, the
 three applications, and the Agent ID objects. Its fixed cost is the warm runner's idle
 replica (about 0.79 USD a day at the idle rate, up to 2.63 USD at the active rate) and the
-registry (0.167 USD a day). A later session destroys it.
+registry (0.167 USD a day), to be destroyed by a later run.
 
 ### Cost of the run
 
@@ -1362,7 +1372,8 @@ Some of what held, from the run:
   workspace is in the platform's Log Analytics workspace (FR-021).
 
 The full report of that run, sanitized in the same way, was this page's appendix until the
-2026-11-21 run replaced it; it is in the page's git history (commit `b29dd86`).
+2026-11-21 run replaced it. It was in a commit (`b29dd86`) from before the repository was
+published, which the published history does not contain.
 
 #### Not held, and why
 

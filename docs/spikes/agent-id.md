@@ -1,5 +1,11 @@
 # Spike: Entra Agent ID blueprints and agent identities from Terraform
 
+This page is a dated record of an experiment run while the platform was being designed, kept
+as the evidence behind a design decision. It is for readers who want to check that evidence;
+you do not need it to deploy or operate the platform. It describes the code, names, and
+defaults of its date, which may have changed since: current behaviour is in
+[decisions.md](../decisions.md) and the deployment guides.
+
 Research: [Entra Agent ID is a switch in the Azure root](../../specs/001-speculative-plan-platform/research.md#r13-entra-agent-id-is-a-switch-in-the-azure-root). Run on 2026-11-21 against the test tenant with OpenTofu
 1.13.9 and Terraform 1.17.2, `microsoft/msgraph` 0.6.0. The deployer was a service
 principal that is Owner of the subscription and holds only the Microsoft Graph application

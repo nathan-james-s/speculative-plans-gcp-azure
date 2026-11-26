@@ -1,5 +1,11 @@
 # Spike: event-driven Container Apps job with a managed-identity queue scaler
 
+This page is a dated record of an experiment run while the platform was being designed, kept
+as the evidence behind a design decision. It is for readers who want to check that evidence;
+you do not need it to deploy or operate the platform. It describes the code, names, and
+defaults of its date, which may have changed since: current behaviour is in
+[decisions.md](../decisions.md) and the deployment guides.
+
 Research: [compute and dispatch on Azure](../../specs/001-speculative-plan-platform/research.md#r16-compute-and-dispatch). Run on 2026-11-18 in a fresh subscription, region
 `eastus2`, with OpenTofu 1.13.9 and `azurerm` 5.14.0. Everything below was created by
 Terraform; nothing was set in the portal.

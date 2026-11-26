@@ -278,8 +278,8 @@ same way on both profiles.
   would share the limit of the front end's address; if it replaced the header rather than
   appending, the setting would still pick the right entry.
 - **How to change it.** Not a root variable. If you put a load balancer or gateway in front
-  of the service, raise the count in `modules/gcp-platform` (`trusted_proxy_hops`) by the
-  number of proxies it adds.
+  of the service, raise the count by the number of proxies it adds. It is the local value
+  `trusted_proxy_hops` in `modules/gcp-platform/main.tf`, not a module variable.
 
 ### Request bodies: a deadline per route, not a whole-request timeout
 
@@ -423,9 +423,10 @@ same way on both profiles.
   Agent ID permissions (or an Agent ID role), which a deployer with only the right to
   register applications doesn't have; with the switch on by default, the default deploy
   would need more than that. On a real tenant the objects have been created with those
-  permissions, but no agent identity has called a deployment yet: adding the runtime's
-  credential to a blueprint needs one more Graph permission
-  ([spikes/agent-id.md](spikes/agent-id.md)).
+  permissions, and on 2026-11-24 an agent identity's token was accepted by a deployment
+  ([validation-azure.md](validation-azure.md#entra-agent-id-end-to-end)). Adding the
+  runtime's credential to a blueprint needs one more Graph permission,
+  `AgentIdentityBlueprint.AddRemoveCreds.All` ([spikes/agent-id.md](spikes/agent-id.md)).
 - **Cost or risk.** None by default. Turned on: nine more Graph application permissions for
   the deployer, which an administrator must consent to; no licence and no charge. Each
   agent identity can plan and drift-check its own workspace only, and nothing else on the
@@ -479,9 +480,10 @@ same way on both profiles.
   ([validation-azure.md](validation-azure.md#logging-the-audit-workspace),
   [validation-gcp.md](validation-gcp.md#audit-log-copy-and-the-request-log-exclusion)).
   On Azure a line can be queried only 3 to 8 minutes after it is written. The cap on stored
-  refusals of callers with no assignment, the record of every internal error, and the order
-  "first-read record, then output" have been tested against the in-memory host only, not yet
-  on a real deployment.
+  refusals of callers with no assignment was seen on a real GCP deployment on 2026-11-23
+  ([validation-gcp.md](validation-gcp.md#refusals-of-a-signed-in-caller-with-no-assignment)).
+  The record of every internal error and the order "first-read record, then output" have
+  been tested against the in-memory host only, not yet on a real deployment.
 
 ### Drift checks need the repository's code
 
@@ -716,7 +718,8 @@ same way on both profiles.
 
 ### Azure: Key Vault purge protection is off on minimal
 
-- **Default.** `key_vault_purge_protection = false` on `minimal`.
+- **Default.** `key_vault_purge_protection` is unset (`null`), which means `false` on
+  `minimal` and `true` on `hardened`.
 - **Why.** So `destroy` leaves nothing behind and the names can be reused at once.
 - **Cost or risk.** A deleted vault and its secrets can be purged before its retention period
   ends.
@@ -1012,7 +1015,9 @@ East US list prices (Azure retail prices API), computed, not read from a bill.
   ABAC condition (so other workspaces' state locations), and the activity log. An adopter's
   own Log Analytics workspaces, Logic Apps, and Container Apps jobs in that subscription lose
   the same reads, which a refresh does not need. Azure adds operations over time; one added
-  under another path would need adding here. Not yet shown on a real deployment.
+  under another path would need adding here. Run on a real deployment on 2026-11-24, where
+  the conformance suite's 13 attempts on such a scope all held
+  ([validation-azure.md](validation-azure.md#run-of-2026-11-24-hardened-profile)).
 - **How to change it.** Use narrower read scopes (resource groups other than the platform's,
   or another subscription), which get plain Reader. The list is
   `local.platform_data_actions` in `modules/azure-workspace/main.tf`.
@@ -1060,7 +1065,9 @@ East US list prices (Azure retail prices API), computed, not read from a bill.
   gateway in front of the API.
 - **Cost or risk.** If the ingress ever wrote more than one entry, or a client's address
   reached the API some other way, every client would share one per-address limit or a client
-  could choose its own. A live check that two clients get separate limits is still to run.
+  could choose its own. On real deployments of both profiles (2026-11-23 and 2026-11-24) two
+  clients got separate limits, and a forged `X-Forwarded-For` was limited on the client's
+  real address ([validation-azure.md](validation-azure.md#plan-api)).
 - **How to change it.** Not a root setting. Behind your own Front Door or Application
   Gateway, set `trusted_proxy_hops` in `modules/azure-platform` to 2.
 
@@ -1100,7 +1107,9 @@ East US list prices (Azure retail prices API), computed, not read from a bill.
   purpose ([deploy-azure.md](deploy-azure.md#destroy)). An Owner can still delete the storage
   account directly; Azure can recover a deleted account for 14 days. Locks cover the control
   plane: the API's own pruning of old records works as before. Table Storage has no soft
-  delete, so a deleted table is gone. Not yet run on a real deployment.
+  delete, so a deleted table is gone. Run on a real deployment on 2026-11-24: the locks
+  refused the deletes and `destroy`, and the guide's steps removed them
+  ([validation-azure.md](validation-azure.md#destroy-under-test-2026-11-24)).
 - **How to change it.** Not configurable per profile. To destroy, remove the locks from state
   and from Azure first ([deploy-azure.md](deploy-azure.md#destroy)).
 
@@ -1279,7 +1288,18 @@ The owner accepted this limit for this platform on 2026-11-22 and named per-run 
 as what an enterprise deployment should use ([how](#how-these-decisions-were-made)). The
 boundary between workspaces is not affected.
 
-On Azure the same holds, with one more path that is closed: Azure's create action
+Per-run credentials are a design, not built. On GCP the API would issue a downscoped access
+token (a Credential Access Boundary limited to the run's `out/` prefix) or signed URLs, and
+pass it as a second environment override of the job execution. On Azure it would issue a
+user delegation SAS with create permission only, which needs the right to request a user
+delegation key for the API's identity, and a way to hand it to one execution that the
+workspace's shared queue does not give. On both hosts the plan identity's standing create
+role on platform storage is then removed. What each host needs, and what is still unchecked,
+is in [deploy-production.md](deploy-production.md#runner-output-and-per-run-credentials).
+
+On Azure the same holds, with two differences. A run ID is easier to come by there: the
+runner's identity can receive messages from its own workspace's dispatch queue, and each
+message names a queued run. And there is one more path, which is closed: Azure's create action
 (`blobs/add/action`) also authorizes Append Block, so a runner could have created an append
 blob and kept appending to it, changing an object that already exists. The runner's condition
 allows the create action only as the `Blob.Write.WithTagHeaders` suboperation, which Azure
@@ -1482,7 +1502,7 @@ can't accept it. The specification lists the same limits
 | The hardened profiles leave two paths open: Azure's Storage and Key Vault service endpoints, and on GCP every Google API, with Secret Manager and Firestore reachable from any network | Azure: the service endpoints are what let the platform's storage and vault firewalls admit the runners' subnet. GCP: a project without an organization has no control for either | Azure: private endpoints instead, about 22 USD a month for three (not created by the root). GCP: an organization with VPC Service Controls. See [above](#accepted-limits-of-the-hardened-profiles) |
 | On GCP a local agent marks itself as `local_agent` with a request header, so a developer's tool can leave the mark out | Every developer token on GCP comes from gcloud's client; a second client needs a console step, since Google's API for creating OAuth clients is gone and its replacement needs an organization. On Azure the agent's token comes from its own client. The mark is for the audit trail on both hosts, not a boundary | Run the agent as a cloud agent or service caller with its own assignment. See [the local-agent mark](#the-local-agent-mark-is-for-the-audit-trail-not-a-boundary) |
 | Anyone with `drift` in a workspace, a developer included, can record a commit that others then check | The platform cannot read the repository, so it cannot verify that a commit is on the default branch; only a GitHub Actions caller's upload is bound to the commit its token names. Every result names the commit and who uploaded it | Give `drift` only to a CI identity that runs on the default branch, and `plan` to developers. See [drift checks](#drift-checks-need-the-repositorys-code) |
-| On Azure, a workspace's next run can wait until Container Apps marks a finished execution done: once, 19 minutes (two of the twelve timed plans took 20 and 30 minutes; the 30-minute one was a CLI fault, since fixed) | Container Apps' job scaler counts executions it still shows as running against queued runs, and the platform cannot tell such an execution from a run in progress. The job's replica timeout, the run time limit plus 5 minutes, bounds the wait | A shorter `run_timeout_minutes`, or the warm runner, which takes runs from the queue without the scaler (not yet run on a real Azure deployment). See [known limits](#known-limits-found-on-real-deployments) |
+| On Azure, a workspace's next run can wait until Container Apps marks a finished execution done: once, 19 minutes (two of the twelve timed plans took 20 and 30 minutes; the 30-minute one was a CLI fault, since fixed) | Container Apps' job scaler counts executions it still shows as running against queued runs, and the platform cannot tell such an execution from a run in progress. The job's replica timeout, the run time limit plus 5 minutes, bounds the wait | A shorter `run_timeout_minutes`, or the warm runner, which takes runs from the queue without the scaler (run on a real Azure deployment on 2026-11-23, [validation.md](validation.md#sc-002-the-azure-warm-runner)). See [known limits](#known-limits-found-on-real-deployments) |
 | Destroying a GCP deployment turns the project's Data Access audit logs off, leaves the default compute service account without Editor, and needs a second pass about two hours later for the network | The audit configuration exists only at project level, and Cloud Run holds addresses in the runner subnet after the last job | One deployment per dedicated project; `deprivilege_default_service_accounts = false` leaves Editor alone. See [project-wide changes](#gcp-project-wide-changes) |
 | The steps that close GCP minimal exceptions 1 to 3 (VPC Service Controls, the organization policy `storage.restrictAuthTypes`, an internal-only OAuth consent screen) and a billing budget have never been tried | The test project has no organization and the deployer no billing-account rights | Apply and check them in your organization; each is described in [the exceptions](#accepted-exceptions-on-the-gcp-minimal-profile) |
 | On GCP, a project starts at most 60 job runs a minute in a region by default, so a burst of more than about 150 runs at once has some refused with "try again" | A Google quota; every run starts a job, warm-served or not, and the API retries a refusal for 90 seconds. Nothing runs twice or is lost silently | Ask Google for a higher quota |

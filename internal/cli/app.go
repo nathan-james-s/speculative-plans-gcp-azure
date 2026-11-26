@@ -69,7 +69,8 @@ iac login --from FILE writes from the deploy's login_config output.
 Sign-in: iac login. IAC_TOKEN, when set, is used instead.
 
 Exit codes: 0 no changes, 2 changes, 1 run error, 3 denied by a check,
-4 authentication or authorization failure, 5 usage or local validation error.
+4 authentication or authorization failure, 5 usage or local validation error,
+130 interrupted (the run keeps going; iac attach RUN_ID resumes it).
 `
 
 // Run executes one command and returns the process exit code.
@@ -116,6 +117,8 @@ func (a *App) Run(ctx context.Context, args []string) int {
 	err = a.interruption(ctx, cmd, err)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			// `iac <command> --help`: there is one usage text for every command.
+			fmt.Fprint(a.Stdout, usage)
 			return ExitNoChanges
 		}
 		if !errors.Is(err, errSilent) {

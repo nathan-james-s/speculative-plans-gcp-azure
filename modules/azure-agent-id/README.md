@@ -54,8 +54,9 @@ registry's table entities.
   preferably a federated identity credential for the runtime's managed identity or
   workload identity
   (`POST /applications/<blueprint object id>/federatedIdentityCredentials`; it needs
-  `AgentIdentityBlueprint.AddRemoveCreds.All` or ownership of the blueprint). The module
-  creates none, so the deployment's state holds no secret.
+  `AgentIdentityBlueprint.AddRemoveCreds.All`: on a real tenant, owning the blueprint was not
+  enough for a service principal). The module creates none, so the deployment's state holds
+  no secret.
 - **No updates in place.** Graph takes sponsors when an object is created; it documents no
   update of that binding. A change to a workspace's sponsor, or to `name`, replaces that
   workspace's blueprint, principal, and agent identity: the agent gets a new client ID, and
@@ -80,12 +81,15 @@ The `...ReadWrite.All` permissions of the three families cover all but
 ## Status
 
 Offline tests (`tests/agent_id.tftest.hcl`, mocked providers) prove the requests, the
-sponsor checks, and the assignment records. The Graph calls have **not** created an agent
-identity live: the test tenant's deployer holds none of the permissions above, and every
-call was refused with `403 Authorization_RequestDenied`. The `msgraph` provider's handling
-of type-cast URLs (create, read, delete at `<collection>/microsoft.graph.<type>/<id>`) was
-proven live with ordinary applications and service principals. See
-[docs/spikes/agent-id.md](../../docs/spikes/agent-id.md).
+sponsor checks, and the assignment records. On a real tenant, with the permissions above
+granted, the module created a blueprint, its principal, and an agent identity for each of
+three workspaces (2026-11-23), and an agent identity then called a deployment with its own
+token (2026-11-24); see
+[docs/validation-azure.md](../../docs/validation-azure.md#entra-agent-id-end-to-end). Before
+the permissions were granted, every call was refused with `403 Authorization_RequestDenied`,
+and the `msgraph` provider's handling of type-cast URLs (create, read, delete at
+`<collection>/microsoft.graph.<type>/<id>`) was proven live with ordinary applications and
+service principals. See [docs/spikes/agent-id.md](../../docs/spikes/agent-id.md).
 
 **Destroy.** The provider deletes each object at its own URL
 (`DELETE /servicePrincipals/microsoft.graph.agentIdentity/<id>`, and the same for blueprint

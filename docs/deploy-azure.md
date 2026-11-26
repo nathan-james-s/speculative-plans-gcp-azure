@@ -1,10 +1,19 @@
 # Deploy on Azure
 
+This page is for the person who deploys the platform into an Azure subscription. Read the
+[README](../README.md) first: it says what the platform does and defines the terms used here
+(unit, workspace, plan identity, host, caller).
+
 The Azure host runs the Plan API as a Container App and each workspace's runner as an
 event-driven Container Apps job, in one subscription. This page covers a first deployment
 with the `minimal` profile, from an empty subscription to a first plan, and how to remove it
 again. [The hardened profile](#the-hardened-profile) adds an egress allowlist for runners and
-network-restricted storage and secrets. For a long-lived deployment, read [deploy-production.md](deploy-production.md) as well.
+network-restricted storage and secrets.
+
+What to read next: [operations.md](operations.md) for onboarding workspaces and callers and
+for third-party credentials, [security-model.md](security-model.md) for what the platform
+protects and what it does not, and, for a long-lived deployment,
+[deploy-production.md](deploy-production.md).
 
 The root is [`deploy/azure`](../deploy/azure). Its own README lists the limits found while
 building it; this page repeats the ones you need.
@@ -84,10 +93,15 @@ developer of that workspace can read such a value in plan output
   platform allowed one environment in total (`MaxNumberOfGlobalEnvironmentsInSubExceeded` on
   a second). The platform needs exactly one. If your subscription already has one, ask for a
   quota increase or use another subscription.
-- **State must be in this subscription.** Every storage account named in a workspace's
-  `state_locations` must exist in the deployment's subscription when you plan, because the
-  root looks it up to grant read access. A location in another subscription fails the plan.
-  See [deploy-production.md](deploy-production.md#state-in-other-subscriptions-or-projects).
+- **State storage accounts must exist when you plan.** Every storage account named in a
+  workspace's `state_locations` must exist in the deployment's subscription when you plan,
+  because the root looks it up to grant read access; an account it can't find there fails the
+  plan. For an account in another subscription of the same tenant, add
+  `subscription_id = "<state subscription id>"` to the location: the root then looks nothing
+  up and grants nothing for it, and that subscription's owner grants the read access by
+  applying [deploy/crosssub/azure-state](../deploy/crosssub/azure-state/README.md) with this
+  root's `workspace_identities` and `crosssub_inputs` outputs. That path is tested offline
+  only. See [deploy-production.md](deploy-production.md#state-in-other-subscriptions-or-projects).
 - **Images.** The default images are public placeholders that prove the infrastructure
   deploys but do not run plans; the `images_are_placeholders` output says `true` while they
   are in use. Use release images ([releases.md](releases.md)) once a
@@ -99,7 +113,8 @@ developer of that workspace can read such a value in plan output
   also cover `team-b/`.
 - **Tools.** Terraform 1.13 or later, or OpenTofu 1.13 or later
   ([why](decisions.md#one-terraform-and-opentofu-floor)); Go 1.27 to build the `iac` CLI;
-  Docker to build images; the Azure CLI (`az`).
+  Docker to build images; the Azure CLI (`az`). The sample estate's steps also use `git`,
+  `jq`, `openssl`, and Terragrunt (the version in `versions.env`).
 - **Time.** Measured applies took 5 min 4 s (placeholder images) and 19 min 50 s (real
   images, with 16 min 35 s of it the Container Apps environment). Creating the environment
   has taken from 2 min 54 s to 17 min 31 s.
@@ -216,7 +231,8 @@ Files ending in `.tfvars` other than the example are ignored by git.
 | `enable_device_code_login` | `false` | Allow `iac login --device`. |
 | `key_vault_purge_protection` | off on minimal | When on, a destroyed vault stays soft-deleted for 90 days. |
 | `deploy_sample_estate` | `false` | Deploy the sample estate and its workspaces `payments-dev` and `network-prod`; see [The sample estate](#the-sample-estate). Off by default because its stand-in apply identity can write the sample state; turn it on in a scratch subscription only. |
-| `enable_agent_id`, `agent_sponsors` | `false`, `{}` | One Entra agent identity per workspace, each with the sponsor named in `agent_sponsors`. Needs Graph Agent ID permissions; not yet run against a real tenant. See [The Agent ID switch](#the-agent-id-switch). |
+| `sample_estate_warm_runner` | `false` | With `deploy_sample_estate` only (refused without it): turn the warm runner on for the sample workspace `payments-dev`; see [The warm runner](#the-warm-runner). A fixed monthly cost. |
+| `enable_agent_id`, `agent_sponsors` | `false`, `{}` | One Entra agent identity per workspace, each with the sponsor named in `agent_sponsors`. Needs Graph Agent ID permissions. See [The Agent ID switch](#the-agent-id-switch), which also says what has run on a real tenant. |
 | `gcp_state` | `null` | `{ project_id, project_number }` of a GCP project, so workspaces can also have `gcs` state locations (`{ backend = "gcs", bucket, prefix }`), read through workload identity federation. Then apply [deploy/crosscloud/azure-host-gcp-state](../deploy/crosscloud/README.md) with the `crosscloud_inputs` output. |
 
 A workspace:
@@ -229,6 +245,8 @@ workspaces = {
       { backend = "azurerm", account = "<state account>", container = "payments-dev" },
       # Or only keys under a prefix of a shared container:
       # { backend = "azurerm", account = "<state account>", container = "tfstate", prefix = "payments-dev/" },
+      # An account in another subscription of the same tenant also takes
+      # subscription_id = "<state subscription id>"; see "Before you start".
     ]
     read_scopes             = ["<subscription id>"]   # or "/subscriptions/<id>/resourceGroups/<name>"
     developers              = ["entra:<object id>"]   # lowercase
@@ -319,12 +337,15 @@ CLI, so its local check approves the same providers.
 check them. A service caller (a managed identity with `drift` in one workspace) called a real
 deployment with its own Entra token and no checkout: it ran drift checks of the workspace's
 recorded commit and was refused `plan`
-([validation-azure.md](validation-azure.md#cli-operations-against-the-sample-estate)). No
-real GitHub Actions job or Entra agent identity has called a deployment, and no service
-caller has reached its run caps on one.
+([validation-azure.md](validation-azure.md#cli-operations-against-the-sample-estate)). An
+Entra agent identity created by the root planned and checked drift on a real deployment and
+was refused in another workspace and for `generate`
+([validation-azure.md](validation-azure.md#entra-agent-id-end-to-end)). No real GitHub
+Actions job has called a deployment, and no service caller has reached its run caps on one.
 
 To find your own object ID: `az ad signed-in-user show --query id -o tsv`. For a service
-principal: `az ad sp show --id <application id> --query id -o tsv`.
+principal: `az ad sp show --id <application id> --query id -o tsv`. For `subscription_id` and
+`tenant_id`: `az account show --query '{subscription_id: id, tenant_id: tenantId}'`.
 
 ## Deploy
 
@@ -344,9 +365,12 @@ Outputs:
 | Output | Use |
 |---|---|
 | `api_url` | The Plan API's URL. |
-| `login_config` | What `iac login` needs: host, API URL, tenant, the two client IDs, the scope, whether device code is on, and the approved `catalog` (`providers`, `module_sources`, `data_http_hosts`, `env_allowlist`). |
-| `workspace_identities` | Per workspace: `principal_id`, `client_id`, `queue`, `job`, and `state_access` (scope, role, and condition of each state grant). Use the principal ID to grant read access you manage yourself. |
+| `login_config` | What `iac login` needs: host, API URL, tenant, the two client IDs, the scope, whether device code is on, and the approved `catalog` (`providers`, `module_sources`, `data_http_hosts`, `env_allowlist`, `data_source_allowlist`). |
+| `workspace_identities` | Per workspace: `principal_id`, `client_id`, `queue`, `job`, `state_access` (scope, role, and condition of each state grant), and `external_state` (the same for state in another subscription, which this root does not grant). Use the principal ID to grant read access you manage yourself. |
+| `crosssub_inputs` | With state in another subscription: per such subscription, the values [deploy/crosssub/azure-state](../deploy/crosssub/azure-state/README.md) needs (no secret). `null` otherwise. |
 | `resource_group_name` | The platform's resource group. |
+| `warm_runners` | Per workspace with `warm_runner` on: its Container App and fixed monthly cost. `null` when no workspace has one. |
+| `agent_identities` | With `enable_agent_id`: per workspace, the agent identity and its blueprint. `null` otherwise. |
 | `sample_estate` | With `deploy_sample_estate`: the units' path, the `substitutions` to make in a copy of them, the state account, workload group, apply identity, access-log workspace, both sample workspaces with their plan identities, and where to set the planted secret. `null` otherwise. |
 | `crosscloud_inputs` | With `gcp_state`: the names and IDs `deploy/crosscloud/azure-host-gcp-state` needs (no secret). `null` otherwise. |
 | `images_are_placeholders` | `true` while the default placeholder images are deployed; they do not run the platform. |
@@ -402,10 +426,11 @@ For a local AI agent, also run `iac login --agent`. That signs in the agent clie
 checks use it with a token for the scope `api://<API client id>/.default`.
 
 > **Tested how:** the browser and device-code sign-in flows are tested only against fake
-> identity providers in `internal/cli/login_test.go`. On a real deployment, `iac login --from`
-> saved the settings and the catalog and opened a well-formed authorization request, but
-> nobody completed the browser sign-in; every real Azure check used a token passed in
-> `IAC_TOKEN` ([validation-azure.md](validation-azure.md#cli-operations-against-the-sample-estate)).
+> identity providers in `internal/cli/login_test.go`. On a real deployment (2026-11-23) a user
+> completed both the browser sign-in and `iac login --device`, and `iac whoami` and a plan then
+> succeeded with the device-code session
+> ([validation-azure.md](validation-azure.md#interactive-sign-in-by-the-owner-2026-11-23)).
+> Every other real Azure check used a token passed in `IAC_TOKEN`.
 
 ## First plan
 
@@ -451,8 +476,9 @@ identity as well, with write access to the sample state. If the deployer is also
 `admins` (as in the steps below, so that you can plan the sample yourself), it is a developer
 of both sample workspaces too: a caller of the platform who can write state, which is exactly
 what the platform otherwise keeps apart and what the conformance suite's permission check
-reports (a caller holding Owner). The plan warns about it (check
-`sample_estate_deployer_is_not_a_caller`) and goes on. That is fine for trying the platform.
+reports (a caller holding Owner). The conformance suite is the set of tests in
+`tests/conformance` that attack a live deployment (`make conformance-azure`). The plan warns
+about the deployer being a caller (check `sample_estate_deployer_is_not_a_caller`) and goes on. That is fine for trying the platform.
 Before running the conformance suite, take the deployer out of `admins` and every
 `developers` list and sign in as someone else, as the deployment validation did
 ([validation-azure.md](validation-azure.md)); and don't keep this setup in a deployment you
@@ -508,7 +534,7 @@ az rest --method put --body @/tmp/secret.json \
 rm /tmp/secret.json
 ```
 
-For `iac generate import-example` (the quickstart's section 7), also copy
+To try `iac generate import-example` (generating configuration for `import` blocks), also copy
 `../../examples/sample-estate/azure/import-example` into `/tmp/estate` and apply the same
 `sed`.
 
@@ -801,8 +827,9 @@ catalog = {
 
 Things to know:
 
-- **Apply from an operator range.** Terraform writes the registry records into the platform
-  storage account's table, which refuses every other network. A plan or apply from elsewhere
+- **Apply from an operator range.** Terraform writes the registry records (each workspace
+  and its callers' assignments, which the API reads) into the platform storage account's
+  table, which refuses every other network. A plan or apply from elsewhere
   fails with `AuthorizationFailure` (HTTP 403). Keep the list short; anyone in it still needs a
   data role.
 - **Set secrets through Azure Resource Manager.** The vault's firewall refuses
@@ -863,7 +890,7 @@ Things to know:
 ## Limits on the minimal profile
 
 - **No egress allowlist for runners.** A runner can open connections to any address. This is
-  the one documented exception to the rule that runners reach only allowlisted
+  the widest of the documented exceptions to the rule that runners reach only allowlisted
   destinations: any egress control on Azure needs a custom network with a fixed monthly
   cost. See [security-model.md](security-model.md#the-azure-minimal-egress-exception).
 - The API, storage, and Key Vault are reachable from the internet and accept Entra ID
@@ -875,20 +902,16 @@ Things to know:
 
 These are not built yet, or not yet run on a real deployment. Do not rely on them yet.
 
-- `enable_agent_id`: the objects are created on a real tenant, but no agent identity has
-  called a deployment; see above.
-- `gcp_state` on the hardened profile: the Google names the root adds to the proxy's
-  allowlist; see [GCP state on the hardened profile](#the-hardened-profile).
-- State storage in another subscription.
-- The changes of 2026-11-22 for the hardened profile, built and tested offline: the delete
-  locks on its audit data, the proxy size quota preflight, and the tags on the proxy VM's OS
-  disk.
-- `image_mirror`, GitHub Actions callers, Entra agent identities, interactive sign-in, the
+- State storage in another subscription (`subscription_id` on a state location, granted with
+  [deploy/crosssub/azure-state](../deploy/crosssub/azure-state/README.md)): built and tested
+  offline, never applied to a real deployment.
+- The hardened profile's default proxy size, `Standard_B2pts_v2`: the test subscription has
+  no quota for it, so the live hardened runs used `Standard_D1pls_v7`.
+- `image_mirror`, GitHub Actions callers, the
   local MCP tools other than `plan` (`check_source`, `drift_check`, `generate_config`, and the
   rest), and a retention pass that
   deletes old records are built and tested on the local harness or offline, but not yet run
-  on a real deployment. So is the `images_are_placeholders` output, checked by the root's
-  offline tests (`deploy/azure/tests/`, `modules/azure-platform/tests/`).
+  on a real deployment.
 
 These have run on a real deployment
 ([validation-azure.md](validation-azure.md#run-of-2026-11-21)): `iac generate`; `iac drift`
@@ -904,5 +927,12 @@ conformance attacks, timings, a revision change, and runs held or interrupted; a
 archive (`plan_policy_bundle.source = "archive"`), advisory and blocking; the custom reader
 role for a read scope that contains the platform, attacked; `catalog.data_source_allowlist`;
 the trusted proxy hop count (two client addresses got separate limits, and a forged
-`X-Forwarded-For` did not escape its own); a maximum-size upload over a slow connection; and
-the `images_are_placeholders` output (`false` with built images).
+`X-Forwarded-For` did not escape its own); a maximum-size upload over a slow connection; the
+`images_are_placeholders` output (`false` with built images); and interactive sign-in, in the
+browser and with a device code
+([validation-azure.md](validation-azure.md#interactive-sign-in-by-the-owner-2026-11-23)). On
+2026-11-24, on the hardened profile
+([validation-azure.md](validation-azure.md#run-of-2026-11-24-hardened-profile)): an agent
+identity created with `enable_agent_id` calling the deployment with its own token; `gcp_state`
+through the proxy; the proxy size quota preflight's refusal; the delete locks on the audit
+data; and the tags on the proxy VM's OS disk.

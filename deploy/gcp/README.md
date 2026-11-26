@@ -2,7 +2,9 @@
 
 One `terraform apply` (or `tofu apply`) into one project. Inputs and outputs follow
 [contracts/deploy-variables.md](../../specs/001-speculative-plan-platform/contracts/deploy-variables.md);
-[example.tfvars](example.tfvars) shows a typical file.
+[example.tfvars](example.tfvars) shows a typical file. For a first deployment, follow
+[docs/deploy-gcp.md](../../docs/deploy-gcp.md), which goes step by step from an empty project
+to a first plan; this README is the reference for the root's limits and details.
 
 ```bash
 terraform init
@@ -268,8 +270,9 @@ The hardened profile also keeps audit data from `destroy`
 record store, no `force_destroy` on the platform bucket, and `deletion_policy = "PREVENT"`
 on the audit log bucket, and a marker with `prevent_destroy` that makes `destroy` fail at
 plan time, before anything is deleted. To destroy, remove the marker from state
-(`tofu state rm 'module.platform.terraform_data.audit_protection[0]'`), set it to `false`
-and apply, then destroy. The minimal profile destroys everything in one command. See
+(`tofu state rm 'module.platform.terraform_data.audit_protection[0]'`), set
+`hardened.protect_audit_data = false` and apply, then destroy. The minimal profile
+destroys everything in one command. See
 [docs/deploy-gcp.md](../../docs/deploy-gcp.md#the-hardened-profile) and
 [docs/spikes/gcp-hardened.md](../../docs/spikes/gcp-hardened.md).
 
@@ -320,8 +323,8 @@ With `image_mirror`, Artifact Registry storage is added (no fixed charge; see
 - Not available, and refused at plan time with a message: `catalog.egress_destinations`
   on the minimal profile, a `plan_policy_bundle.source` other than `starter` or `archive`, and `workspaces.*.module_source_allowlist` (put module sources in
   `catalog.module_sources`).
-- **One deployment per project.** The Data Access audit logs for Cloud Storage and
-  Secret Manager (FR-051) are a project-wide setting that each deployment manages.
+- **One deployment per project.** The Data Access audit logs for Cloud Storage, Secret
+  Manager, and Firestore (FR-051) are a project-wide setting that each deployment manages.
   Destroying one deployment turns them off for every other deployment in the
   project until that one is applied again; seen in testing, when a second
   deployment's destroy stopped the first one's state-access logging.

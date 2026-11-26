@@ -6,6 +6,13 @@ five things: where it lives, where its state lives, who deploys it, with which r
 how workload owners give it read access. Two more items cover logging access to your own
 state storage and checking the platform's permissions every day.
 
+This page is for whoever will own such a deployment. Read the deploy guide for your host
+first, and [operations.md](operations.md) for day-to-day changes. "The roots" are the two
+Terraform/OpenTofu configurations, `deploy/azure` and `deploy/gcp`; a **plan identity** is a
+workspace's read-only cloud identity; a **workload owner** is whoever owns the subscriptions
+or projects whose infrastructure is planned. What each default trades away is in
+[decisions.md](decisions.md), and the threat model in [security-model.md](security-model.md).
+
 **Status of this page.** The settings below that come from the roots (backend blocks,
 outputs, roles the roots create) are taken from the code. The CI and narrower-role recipes
 have **not** been run against this platform; they are starting points built from the roots'
@@ -250,22 +257,26 @@ the actions the deploy performs: resource groups, role assignments and role defi
 (write and delete), Container Apps environments, apps and jobs, storage accounts and their
 management policies, Key Vaults and secrets, managed identities, Log Analytics workspaces,
 diagnostic settings, resource provider registration, budgets when `budget` is set, and
-container registries and their cache rules when `image_mirror` is on. The root also creates a
-data collection rule (the audit workspace's transformation) and a Consumption Logic App (the
-sweep trigger); the preflight's list may not name their actions yet, so a narrowed role needs
-`Microsoft.Insights/dataCollectionRules/*` and `Microsoft.Logic/workflows/*` too.
+container registries and their cache rules when `image_mirror` is on, a data collection rule
+(the audit workspace's transformation), and a Consumption Logic App (the sweep trigger). On
+the hardened profile the list adds a virtual network and its subnets, a route table, network
+security groups, the proxy VM and its network interface, tags, and delete locks
+(`Microsoft.Authorization/locks/write`).
 
 A candidate split:
 
 - **Contributor** on the subscription, for every resource;
 - a **custom role** with `Microsoft.Authorization/roleAssignments/write`,
-  `roleAssignments/delete`, `roleDefinitions/write`, and `roleDefinitions/delete`, which
-  Contributor excludes. Azure lets you put a condition on this role's assignment that limits
-  which roles it may assign. The roots assign only: Storage Blob Data Contributor, Storage
+  `roleAssignments/delete`, `roleDefinitions/write`, and `roleDefinitions/delete` (and, on
+  the hardened profile, `locks/write` and `locks/delete`), which Contributor excludes.
+  Azure lets you put a condition on this role's assignment that limits which roles it may
+  assign. The roots assign only: Storage Blob Data Contributor, Storage
   Blob Data Reader, Storage Table Data Contributor, Storage Queue Data Message Sender,
   Storage Queue Data Message Processor, Storage Queue Data Reader, Reader, Key Vault Secrets
   User, AcrPull (with `image_registry` or `image_mirror`), and the custom roles the root
-  defines (the runner blob role and, with `extra_read_actions`, a plan-reader role);
+  defines (the runner blob role; with a plan policy archive, a writer and a reader role for
+  that one object; a scoped reader role for a read scope that contains the platform's
+  resource group; and, with `extra_read_actions`, a plan-reader role);
 - the Graph application permission `Application.ReadWrite.OwnedBy`, as before, plus
   `Application.Read.All` when a service caller is an Entra agent identity.
 
@@ -281,12 +292,14 @@ documents, buckets and their IAM, managed folders and their IAM, service account
 roles, project IAM members (with conditions) and audit configuration, Cloud Run services and
 jobs and job IAM, a VPC, subnet, firewall rules, a private DNS zone and records, Secret
 Manager secrets and their IAM, a log bucket, a log sink and (by default) an exclusion, a Cloud
-Scheduler job, and, with `image_mirror`, Artifact Registry repositories. A
-candidate set of predefined roles covering them: Service Usage Admin, Project IAM Admin, Role
-Administrator, Service Account Admin, Service Account User, Cloud Run Admin, Storage Admin,
-Cloud Datastore Owner, Compute Network Admin, Compute Security Admin, DNS Administrator, Secret
-Manager Admin, Logs Configuration Writer, Cloud Scheduler Admin, and (for the mirror) Artifact
-Registry Administrator. Project IAM Admin can
+Scheduler job, and, with `image_mirror`, Artifact Registry repositories; with a warm runner,
+a Cloud Run worker pool and a Pub/Sub topic and subscription with their IAM; on the hardened
+profile, the proxy VM and routes. A candidate set of predefined roles covering them: Service
+Usage Admin, Project IAM Admin, Role Administrator, Service Account Admin, Service Account
+User, Cloud Run Admin, Storage Admin, Cloud Datastore Owner, Compute Network Admin, Compute
+Security Admin, DNS Administrator, Secret Manager Admin, Logs Configuration Writer, Cloud
+Scheduler Admin, and, for the mirror, Artifact Registry Administrator; for a warm runner,
+Pub/Sub Admin; for the hardened profile, Compute Instance Admin. Project IAM Admin can
 grant any role in the project, so it is close to Owner in effect.
 
 ## Log access to your own state storage
@@ -343,6 +356,56 @@ create, update, or delete
 ([spikes/gcp-e2e-plan.md](spikes/gcp-e2e-plan.md) section 2). In Cloud Logging, filter on
 `logName:"cloudaudit.googleapis.com%2Fdata_access"` and
 `protoPayload.serviceName="storage.googleapis.com"`.
+
+## Runner output and per-run credentials
+
+**What a runner can write today.** Each workspace's plan identity may create objects in
+platform storage under `ws/<workspace>/runs/<run id>/out/` for *any* run ID of its own
+workspace, not only the run it is serving. It can create and never replace or delete, and it
+cannot write anywhere else. So code that got past the source check, and that knew the ID of
+another run of the same workspace, could create that run's output chunks before the run's own
+runner did, and the caller of that run would be shown them.
+
+**Why it is this way.** The grant is a standing role with a condition on the object path
+(an ABAC condition on Azure, an IAM condition on GCP). The run ID reaches the runner only when
+the run is dispatched: in a queue message on Azure, in an environment override of the job
+execution on GCP. A role condition cannot see either, so the narrowest path a standing role
+can name is the workspace's.
+
+**What limits it.** Run IDs carry 80 random bits, and a runner cannot list objects or read
+run records. On GCP it cannot read job executions either, so it needs a leaked run ID, or,
+with the warm runner on, an offer it pulled from its own workspace's subscription. On Azure
+the plan identity holds the receive role on its own workspace's dispatch queue, and each
+message there names a queued run. The boundary between workspaces is not affected on either
+host: no grant reaches another workspace's prefix.
+
+**The decision.** This is accepted for this platform and its cost target: the limit stays
+inside one workspace, and closing it changes how runs are dispatched on both hosts
+([decisions.md](decisions.md#output-of-a-sibling-run-on-the-gcp-host)). A deployment whose
+callers within one workspace must not be able to affect each other's results should close
+it with **per-run credentials**: a short-lived credential scoped to one run's output prefix,
+issued by the Plan API when it dispatches the run.
+
+**The design. It is not built**, and nothing below has been run. In both cases the Plan API,
+which already reads and writes platform storage, issues the credential; the runner receives
+it with the run ID and uses it, in place of its own identity, for writes under `out/`; and
+the plan identity's standing create role on platform storage is removed, so that without a
+run's credential a runner can write nothing. The credential must be added to the runner's
+scrub set, like any secret it loads. The run's claim object (`out/claim`, created by the
+runner that takes the run) is under the same prefix, so the same credential covers it.
+
+| | Azure host | GCP host |
+|---|---|---|
+| Credential | A user delegation SAS: a signed URL token for Blob Storage, signed with a key the API requests from Entra ID, not with the account key. The platform storage account has account keys switched off, and Azure still permits this kind of SAS there. | Either a downscoped access token (a Credential Access Boundary whose availability condition is `resource.name.startsWith('projects/_/buckets/<bucket>/objects/ws/<workspace>/runs/<run id>/out/')`, with the role `roles/storage.objectCreator`), or one V4 signed URL per output object. |
+| Scope and lifetime | Create permission only, expiring at the workspace's run time limit. A user delegation key lasts at most 7 days, far longer than any run. Azure documents a directory scope for such a SAS; whether it applies to an account without a hierarchical namespace, as the platform's is, has to be checked. If it does not, the API signs one SAS per output object. Output chunks are named by an 8-digit index and the claim is `claim`, so the names are predictable, but the API would have to sign up to a fixed number of chunks. | A downscoped token lives no longer than the API's own access token, normally an hour, while `run_timeout_minutes` may be up to 120: a longer run needs a way to renew it, or signed URLs, which can last up to 7 days. Signed URLs are per object, so the API would have to sign up to a fixed number of chunks, as on Azure. |
+| New right for the API identity | `Microsoft.Storage/storageAccounts/blobServices/generateUserDelegationKey/action` on the platform storage account (the built-in role Storage Blob Delegator has it). A SAS grants no more than its signer holds, and the API already holds write access there. | For a downscoped token, none: it is cut down from the API's own token, and the bucket already has uniform bucket-level access. For signed URLs with no key file, the right to sign as its own service account (`iam.serviceAccounts.signBlob`). |
+| Keeping "create, never replace" | To be confirmed for the SAS create permission; Azure documents it as writing a new blob. | A downscoped token with `roles/storage.objectCreator` cannot replace an object, as today. A signed URL acts as the API, which can: each URL must be signed together with a precondition that the object does not exist yet. |
+| How it reaches the runner | This is the hard part on Azure. Dispatch is a message on the workspace's queue, and every runner of the workspace can receive every message there, so a credential placed in the message is readable by the very runner it is meant to exclude. The credential has to travel on a path only the one execution sees: for example the API starting that execution itself with a per-execution environment value, which needs a role on the job for the API and replaces the queue-driven start. Whether Container Apps allows that for the job type the platform uses has not been checked. | As one more environment override on the job execution, beside the run ID: the dispatcher already sets one. The plan identity cannot read job executions. With the warm runner on, the offer on Pub/Sub would have to carry it too, and a runner can pull its own workspace's offers, so the warm path needs the same care as the Azure queue. |
+| What is removed | The create action in the plan identity's role on the platform container (today allowed under `ws/<workspace>/runs/*/out/`); its read access to its own workspace's prefix stays. | The plan identity's conditional `roles/storage.objectCreator` on the platform bucket. |
+
+Either way the Plan API, the runner, both workspace modules, the permission check, and the
+conformance tests of runner isolation all change, and the change needs its own attack tests
+on a real deployment before it can be called a guarantee.
 
 ## Check permissions every day
 

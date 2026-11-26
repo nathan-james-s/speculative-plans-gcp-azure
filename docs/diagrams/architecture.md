@@ -1,6 +1,7 @@
 # Architecture
 
-What runs where, and which identity can reach what. Solid arrows are calls; the labels say
+This page is for a newcomer who wants the whole platform in one picture; the terms are in the
+[glossary](../glossary.md). It shows what runs where, and which identity can reach what. Solid arrows are calls; the labels say
 what each identity may do. The same Go code runs on both hosts; only the cloud services
 behind it change.
 

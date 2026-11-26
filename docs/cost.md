@@ -8,8 +8,16 @@ were measured (the spike and validation records in [spikes/](spikes/)). Per-plan
 **estimates** on top of that, with a low and a high case where the billed time is not
 known.
 
-The goal (success criterion SC-008) is an idle cost under 50 USD a month on every host and
-profile, ideally zero.
+This page is for whoever pays for or sizes a deployment. It uses terms from the
+[README](../README.md) and the deploy guides: a **workspace** has one **runner job** (the
+container job that runs its plans); the **profile** is `minimal` (the default) or `hardened`
+(adds a network with an egress proxy); the **sweep trigger** is the scheduled call that
+finishes runs nobody read ([operations.md](operations.md#sweeps)). The defaults that trade
+security for cost are explained in [decisions.md](decisions.md).
+
+The goal (success criterion SC-008 of the
+[specification](../specs/001-speculative-plan-platform/spec.md)) is an idle cost under
+50 USD a month on every host and profile, ideally zero.
 
 ## Summary
 
@@ -19,6 +27,7 @@ profile, ideally zero.
 | GCP, minimal | about 0.20 USD a month per deployment, plus 0.10 USD a month for the sweep trigger once the billing account's 3 free Cloud Scheduler jobs are used | about 0.002 to 0.006 USD, and 0 inside the monthly free tier |
 | Azure, `hardened` | about 29.80 USD a month with the default proxy VM (`Standard_B2pts_v2`), computed from list prices on 2026-11-21 for the resources a real deployment held; about 55 USD, above the 50 USD target, when the subscription has no quota for a burstable size (as the test subscription had none) | as Azure minimal |
 | GCP, `hardened` | about 10.4 USD a month at list price (the minimal profile plus an e2-micro egress proxy, its external address, and its disk); about 0.25 USD while the proxy fits Compute Engine's free tier | the minimal profile's, plus internet egress for bytes the proxy carries |
+| Azure, optional warm runner (either profile) | **about 23.65 USD a month per workspace** with `warm_runner` on, at Container Apps' idle rate, and up to 78.84 USD at the active rate, on top of the profile's idle cost; see [Optional: a warm runner](#optional-a-warm-runner) | the profile's |
 | GCP, optional warm runner (either profile) | **about 33 USD a month per workspace** with `warm_runner` on at its default size (us-central1 and other Tier 1 regions; about 39 USD in Tier 2), on top of the profile's idle cost; see [GCP warm runner](#gcp-warm-runner) | the profile's, plus a few seconds of the job, which still starts for each run |
 
 Both minimal profiles scale every compute piece to zero. What remains at idle:

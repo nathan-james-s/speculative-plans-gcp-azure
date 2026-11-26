@@ -17,7 +17,9 @@ flowchart TD
     dep{"dependencies<br/>same-workspace targets with state,<br/>or mock outputs"}
     cred["credentials<br/>load this workspace's secrets,<br/>add each to the scrub set"]
     state["state<br/>no state object: plan on an in-run<br/>local backend, no state is created"]
+    gen{"generated code check<br/>Terragrunt prepares each unit with a stand-in<br/>for OpenTofu that starts nothing; the files it<br/>generated pass the source check's rules?"}
     init["init each unit<br/>downloads remote modules, and the root<br/>for a Terragrunt terraform.source"]
+    be{"initialised backend check<br/>the backend OpenTofu recorded at init is exactly<br/>the location approved for this workspace?"}
     dl{"downloaded code check<br/>same rules as the source check,<br/>before the unit is planned"}
     plan["plan each unit<br/>-lock=false -input=false<br/>progress chunks: phase, address, counts"]
     show["show -json<br/>add every masked value to the scrub set"]
@@ -37,8 +39,12 @@ flowchart TD
     loc -- "no" --> deniedLoc["denied: location_rule"]
     dep -- "ok" --> cred
     dep -- "cross-workspace without mocks" --> deniedDep["denied"]
-    cred --> state --> init --> dl
-    dl -- "pass" --> plan
+    cred --> state --> gen
+    gen -- "pass" --> init --> dl
+    gen -- "findings" --> deniedGen["denied: source_policy, with findings"]
+    dl -- "pass" --> be
+    be -- "same" --> plan
+    be -- "different" --> deniedBe["denied: location_rule"]
     dl -- "findings" --> deniedDl["denied: source_policy, with findings<br/>(source.downloaded_module, source.module_manifest)"]
     plan --> show --> pol --> red
     red -- "ok" --> write --> status
@@ -49,6 +55,8 @@ flowchart TD
     deniedLoc --> status
     deniedDep --> status
     deniedDl --> status
+    deniedGen --> status
+    deniedBe --> status
     failRed --> status
 ```
 

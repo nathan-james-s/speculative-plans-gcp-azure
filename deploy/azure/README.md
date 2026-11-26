@@ -5,6 +5,10 @@ logging, the Container Apps environment, the Plan API, the sign-in applications,
 read-only identity, runner job, and dispatch queue per workspace. Inputs and outputs follow
 [`contracts/deploy-variables.md`](../../specs/001-speculative-plan-platform/contracts/deploy-variables.md).
 
+This README is a short reference for the root. The step-by-step guide, from an empty
+subscription to a first plan, is [docs/deploy-azure.md](../../docs/deploy-azure.md); read
+that first if you are deploying for the first time.
+
 ## Rights needed
 
 - **Owner** on the subscription (role assignments and custom roles are created at subscription
@@ -31,6 +35,8 @@ After apply:
 - Give each third-party credential its value:
   `az keyvault secret set --vault-name <vault> --name <secret> --file <path>`.
   The apply creates each secret with a placeholder and never sets or reads the real value.
+  Setting it needs a data-plane role on the vault (Key Vault Secrets Officer), which the
+  root grants to nobody; see [After apply](../../docs/deploy-azure.md#after-apply).
 - Grant `workspace_identities` read access to any `read_scopes` outside this subscription
   you couldn't grant at apply time. For state in another subscription (a location with
   `subscription_id`), that subscription's owner applies
@@ -60,8 +66,8 @@ After apply:
   workspace in `agent_sponsors`): [modules/azure-agent-id](../../modules/azure-agent-id/README.md)
   creates a blueprint and an agent identity per workspace, each a cloud agent of its own
   workspace with `plan` and `drift`. It needs Graph Agent ID permissions, which the
-  preflight checks; it has not run against a real tenant yet (see
-  [docs/deploy-azure.md](../../docs/deploy-azure.md#the-agent-id-switch)).
+  preflight checks; what has run on a real tenant is in
+  [docs/deploy-azure.md](../../docs/deploy-azure.md#the-agent-id-switch).
 - A principal has one assignment per workspace.
 - The API's access tokens carry the optional claims `idtyp`, `xms_act_fct` and
   `xms_sub_fct`, which `internal/auth/entra.go` uses to tell an agent identity's token
@@ -186,7 +192,8 @@ Container Apps has not been tested on a real deployment yet.
   accept Entra ID identities only (storage account keys are off). `api_allowed_cidrs`
   limits who can reach the API at no extra cost; the sweep's Logic App, which calls the API,
   is let through by its region's Logic Apps outbound addresses.
-- **No egress allowlist for runners.** This is the one documented exception to Principle III:
+- **No egress allowlist for runners.** This is one of the four documented exceptions to Principle III's egress rule, and the
+  widest:
   any egress control needs a custom network with a fixed monthly cost. Runner egress is
   limited instead by the source check, mirror-only providers, and the module-source
   allowlist. Use the hardened profile (below) for an egress allowlist;

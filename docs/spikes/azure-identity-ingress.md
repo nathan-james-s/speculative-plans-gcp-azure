@@ -1,5 +1,11 @@
 # Spike: app-role assignment with OwnedBy, and Container Apps ingress IP restrictions
 
+This page is a dated record of an experiment run while the platform was being designed, kept
+as the evidence behind a design decision. It is for readers who want to check that evidence;
+you do not need it to deploy or operate the platform. It describes the code, names, and
+defaults of its date, which may have changed since: current behaviour is in
+[decisions.md](../decisions.md) and the deployment guides.
+
 Research: [identity hardening](../../specs/001-speculative-plan-platform/research.md#r31-identity-hardening) and [exposure, cost, and operations](../../specs/001-speculative-plan-platform/research.md#r33-exposure-cost-and-operations). Run on 2026-11-17 in a fresh
 subscription, region `eastus`, with OpenTofu 1.13.9, `azurerm` 5.14.0, and `azuread` 3.10.0.
 The deployer was a service principal that is Owner of the subscription and holds only the
