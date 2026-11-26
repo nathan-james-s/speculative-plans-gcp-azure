@@ -222,8 +222,12 @@ before.
   subscription, which names a run ID). The
   boundary between workspaces is not affected. Closing it needs per-run credentials: a
   short-lived credential scoped to one run's prefix, issued when the run is dispatched. That
-  is not built; it is an accepted limit, and what a deployment with stricter needs should
-  add ([decisions.md](decisions.md#accepted-exceptions-on-the-gcp-minimal-profile)).
+  is not built; it is accepted for this platform's cost target, and it is what an enterprise
+  deployment should add. On Azure a queued run's ID is easier to come by: the runner's
+  identity can receive the messages on its own workspace's dispatch queue. The design, and
+  what it needs on each host, is in
+  [deploy-production.md](deploy-production.md#runner-output-and-per-run-credentials); the
+  decision is in [decisions.md](decisions.md#output-of-a-sibling-run-on-the-gcp-host).
 - **Output sent to AI providers.** When agents use the platform, redacted plan output goes
   to whatever model provider the agent uses. Enabling agent callers accepts this.
 - **Resources that need a key to refresh.** `extra_read_actions` is an allowlist with no

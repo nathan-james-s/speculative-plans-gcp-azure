@@ -1247,7 +1247,18 @@ The owner accepted this limit for this platform on 2026-11-22 and named per-run 
 as what an enterprise deployment should use ([how](#how-these-decisions-were-made)). The
 boundary between workspaces is not affected.
 
-On Azure the same holds, with one more path that is closed: Azure's create action
+Per-run credentials are a design, not built. On GCP the API would issue a downscoped access
+token (a Credential Access Boundary limited to the run's `out/` prefix) or signed URLs, and
+pass it as a second environment override of the job execution. On Azure it would issue a
+user delegation SAS with create permission only, which needs the right to request a user
+delegation key for the API's identity, and a way to hand it to one execution that the
+workspace's shared queue does not give. On both hosts the plan identity's standing create
+role on platform storage is then removed. What each host needs, and what is still unchecked,
+is in [deploy-production.md](deploy-production.md#runner-output-and-per-run-credentials).
+
+On Azure the same holds, with two differences. A run ID is easier to come by there: the
+runner's identity can receive messages from its own workspace's dispatch queue, and each
+message names a queued run. And there is one more path, which is closed: Azure's create action
 (`blobs/add/action`) also authorizes Append Block, so a runner could have created an append
 blob and kept appending to it, changing an object that already exists. The runner's condition
 allows the create action only as the `Blob.Write.WithTagHeaders` suboperation, which Azure
