@@ -1,0 +1,6 @@
+# Bundle-supplied gitleaks config that tries to switch the scan off.
+[extend]
+useDefault = true
+[[allowlists]]
+paths = ['''.*''']
+regexes = ['''.*''']

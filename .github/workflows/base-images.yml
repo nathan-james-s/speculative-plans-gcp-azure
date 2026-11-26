@@ -1,0 +1,52 @@
+# Base image check: every week, and on demand, compare each base image digest
+# pinned in versions.env with the digest its tag points at now, and fail with a
+# summary when a tag has moved (usually a rebuilt image with security fixes).
+# It changes nothing: to take the update, set the new digest in versions.env in a
+# pull request, which CI and the next release then build and scan.
+#
+# Dependabot cannot do this, because the Dockerfiles take their base images from
+# build arguments set from versions.env, not from a FROM line it can read.
+name: base-images
+on:
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  digests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Compare pinned digests with their tags
+        run: |
+          behind=0
+          {
+            echo "| versions.env | tag | pinned | tag now |"
+            echo "| --- | --- | --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for name in PLANAPI_BASE_IMAGE RUNNER_GO_IMAGE RUNNER_BASE_IMAGE; do
+            ref=$(grep "^${name}=" versions.env | cut -d= -f2-)
+            tag=${ref%@*}
+            pinned=${ref#*@}
+            if [ -z "$ref" ] || [ "$tag" = "$ref" ]; then
+              echo "::error::${name} in versions.env is not pinned as <image>:<tag>@<digest>"
+              exit 1
+            fi
+            now=$(docker buildx imagetools inspect "$tag" --format '{{json .Manifest.Digest}}' | tr -d '"')
+            echo "| ${name} | ${tag} | ${pinned} | ${now} |" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$now" != "$pinned" ]; then
+              echo "::warning::${name}: ${tag} now points at ${now}; versions.env pins ${pinned}"
+              behind=1
+            fi
+          done
+          if [ "$behind" = 1 ]; then
+            echo "A base image tag has moved: update its digest in versions.env in a pull request." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "Every pinned digest matches its tag." >> "$GITHUB_STEP_SUMMARY"

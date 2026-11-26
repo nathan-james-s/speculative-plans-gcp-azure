@@ -1,0 +1,170 @@
+# Speculative plans and drift checks from GitHub Actions, as a cloud agent.
+#
+# Copy this file to .github/workflows/ in the repository that holds your
+# OpenTofu/Terragrunt code. The job signs in to the Plan API with its own GitHub
+# OIDC token, requested for each command: no secret is stored in the repository,
+# in GitHub, or on the platform. See README.md next to this file for the
+# repository variables to set and the platform setting that trusts the repository.
+#
+#   pull_request               plans every unit under SPECPLAN_UNITS_DIR
+#   push to the default branch  full drift check of each unit (records the commit)
+#   schedule, workflow_dispatch the same drift check, on the default branch only
+#
+# A drift check is refused in a pull_request workflow: the platform records only
+# the commit the token names, and for a pull request that is its merge commit,
+# not the default branch's.
+name: speculative-plans
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+
+# id-token: write lets the job request its OIDC token. Nothing else is needed:
+# the Plan API decides what the repository may do.
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: speculative-plans-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The platform's Go module and the release (tag or commit) your deployment
+  # runs. iac and the tool versions come from it.
+  IAC_MODULE: github.com/nathan-james-s/speculative-plans-gcp-azure
+  SPECPLAN_VERSION: ${{ vars.SPECPLAN_VERSION }}
+  IAC_API_URL: ${{ vars.SPECPLAN_API_URL }}
+  # Azure host: api://<API client id>. GCP host: the API URL.
+  SPECPLAN_AUDIENCE: ${{ vars.SPECPLAN_AUDIENCE }}
+  SPECPLAN_UNITS_DIR: ${{ vars.SPECPLAN_UNITS_DIR || '.' }}
+  # The deployment's approved catalog (login_config.catalog), as JSON, so the
+  # local source check matches the platform's. Empty: the strictest check.
+  SPECPLAN_CATALOG: ${{ vars.SPECPLAN_CATALOG }}
+
+jobs:
+  specplan:
+    # Drift checks run on the default branch only.
+    if: >-
+      github.event_name == 'pull_request' ||
+      github.event_name == 'schedule' ||
+      github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # `iac drift` fetches the default branch from origin; on a private
+          # repository that needs the job's own read token in git's
+          # configuration. Plans need no fetch, so pull requests keep none.
+          persist-credentials: ${{ github.event_name != 'pull_request' }}
+
+      - name: Check the repository variables
+        run: |
+          for v in SPECPLAN_VERSION IAC_API_URL SPECPLAN_AUDIENCE; do
+            if [ -z "${!v}" ]; then
+              echo "::error::Set the repository variable for $v (see the example's README)"
+              exit 1
+            fi
+          done
+
+      # Any recent Go, only to fetch the release: iac is built below with the
+      # Go version the release pins in its versions.env.
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: stable
+          cache: false
+
+      # The module download is checked against the Go checksum database, so
+      # iac and versions.env are exactly the release's. GOTOOLCHAIN makes go
+      # build iac with the release's Go version (the toolchain download is
+      # checked against the same database).
+      - name: Install iac and read the platform's tool versions
+        run: |
+          dir="$(go mod download -json "${IAC_MODULE}@${SPECPLAN_VERSION}" | jq -r .Dir)"
+          grep -E '^(GO_VERSION|OPENTOFU_VERSION|TERRAGRUNT_VERSION)=[0-9A-Za-z.+-]+$' "$dir/versions.env" >> "$GITHUB_ENV"
+          go_version="$(sed -n 's/^GO_VERSION=\([0-9][0-9.]*\)$/\1/p' "$dir/versions.env")"
+          test -n "$go_version"
+          GOTOOLCHAIN="go${go_version}" GOBIN="$RUNNER_TEMP/bin" go install "${IAC_MODULE}/cmd/iac@${SPECPLAN_VERSION}"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1
+        with:
+          tofu_version: ${{ env.OPENTOFU_VERSION }}
+          tofu_wrapper: false
+
+      - name: Install Terragrunt (checked against its published checksums)
+        run: |
+          base="https://github.com/gruntwork-io/terragrunt/releases/download/v${TERRAGRUNT_VERSION}"
+          file=terragrunt_linux_amd64
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$base/$file"
+          curl -fsSL -o terragrunt.sums "$base/SHA256SUMS"
+          grep " ${file}\$" terragrunt.sums | sha256sum -c -
+          install -m 0755 "$file" "$RUNNER_TEMP/bin/terragrunt"
+
+      - name: Configure iac
+        run: |
+          mkdir -p "$RUNNER_TEMP/iac"
+          {
+            printf 'api_url = "%s"\n' "$IAC_API_URL"
+            if [ -n "$SPECPLAN_CATALOG" ]; then
+              printf '%s' "$SPECPLAN_CATALOG" > "$RUNNER_TEMP/iac/catalog.json"
+              printf 'catalog_file = "%s"\n' "$RUNNER_TEMP/iac/catalog.json"
+            fi
+          } > "$RUNNER_TEMP/iac/config.toml"
+          echo "IAC_CONFIG=$RUNNER_TEMP/iac/config.toml" >> "$GITHUB_ENV"
+          # oidc-token prints a new OIDC token for the Plan API's audience.
+          cat > "$RUNNER_TEMP/bin/oidc-token" <<'EOF'
+          #!/bin/sh
+          set -eu
+          aud="$(jq -rn --arg a "$SPECPLAN_AUDIENCE" '$a|@uri')"
+          curl -fsS -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${aud}" | jq -er .value
+          EOF
+          chmod 0755 "$RUNNER_TEMP/bin/oidc-token"
+
+      - name: Plan
+        if: github.event_name == 'pull_request'
+        run: |
+          IAC_TOKEN="$(oidc-token)"
+          echo "::add-mask::$IAC_TOKEN"
+          export IAC_TOKEN
+          set +e
+          iac plan --all "$SPECPLAN_UNITS_DIR"
+          code=$?
+          set -e
+          case $code in
+            0) echo "No changes." ;;
+            2) echo "::notice::The plan has changes; see the log above." ;;
+            *) exit "$code" ;;
+          esac
+
+      - name: Drift check
+        if: github.event_name != 'pull_request'
+        run: |
+          drifted=0
+          iac units "$SPECPLAN_UNITS_DIR" > "$RUNNER_TEMP/units.txt"
+          while IFS= read -r unit; do
+            # A new token for each unit: the tokens are short-lived.
+            IAC_TOKEN="$(oidc-token)"
+            echo "::add-mask::$IAC_TOKEN"
+            export IAC_TOKEN
+            set +e
+            iac drift --full "$unit"
+            code=$?
+            set -e
+            case $code in
+              0) ;;
+              2) drifted=1; echo "::warning::Drift in $unit" ;;
+              *) exit "$code" ;;
+            esac
+          done < "$RUNNER_TEMP/units.txt"
+          if [ "$drifted" = 1 ]; then
+            echo "::error::Live infrastructure has drifted from the default branch; see the log above."
+            exit 2
+          fi

@@ -1,0 +1,62 @@
+#cloud-config
+# The egress proxy's only configuration, applied once at first boot
+# (modules/azure-hardened/proxy.tf). Nothing configures the VM afterwards.
+
+# No user may log in: the SSH server is stopped and masked below, and no
+# password is set. The package stays installed: on Ubuntu 24.04 the Azure VM
+# agent (walinuxagent) depends on openssh-server, and purging the package
+# removed the agent with it on a real deployment (2026-11-24), which left the
+# VM with no agent for Azure's automatic patching.
+ssh_pwauth: false
+disable_root: true
+
+write_files:
+  - path: /etc/specplan/nginx.conf
+    permissions: "0644"
+    content: |
+      ${indent(6, nginx_conf)}
+  - path: /etc/specplan/egress.nft
+    permissions: "0644"
+    content: |
+      ${indent(6, nft_conf)}
+  - path: /etc/sysctl.d/90-specplan-egress.conf
+    permissions: "0644"
+    content: |
+      # The VM never routes: packets for other addresses are either redirected
+      # to the local proxy or dropped.
+      net.ipv4.ip_forward = 0
+      net.ipv6.conf.all.forwarding = 0
+  - path: /etc/systemd/system/specplan-egress-firewall.service
+    permissions: "0644"
+    content: |
+      [Unit]
+      Description=Egress allowlist redirect (specplan)
+      DefaultDependencies=no
+      Before=network-pre.target nginx.service
+      Wants=network-pre.target
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/sbin/nft -f /etc/specplan/egress.nft
+
+      [Install]
+      WantedBy=multi-user.target
+
+package_update: true
+packages:
+  - nginx
+  - libnginx-mod-stream
+
+runcmd:
+  - [systemctl, disable, --now, ssh.socket, ssh.service]
+  - [systemctl, mask, ssh.socket, ssh.service]
+  - [sysctl, --system]
+  - [systemctl, daemon-reload]
+  - [systemctl, enable, --now, specplan-egress-firewall.service]
+  - [install, -m, "0644", /etc/specplan/nginx.conf, /etc/nginx/nginx.conf]
+  - [rm, -f, /etc/nginx/sites-enabled/default]
+  - [nginx, -t]
+  - [systemctl, enable, nginx.service]
+  - [systemctl, restart, nginx.service]
+  - [sh, -c, 'echo "specplan egress proxy configured: $(grep -c "\$ssl_preread_server_name:443" /etc/nginx/nginx.conf) names" > /dev/console']

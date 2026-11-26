@@ -1,0 +1,251 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+
+	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/cloud/azure"
+	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/config"
+	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/model"
+	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/runner"
+)
+
+// jobQueue is one workspace's dispatch queue as job executions see it: a
+// message is received deleted (Receive) or held (Hold); a held message not
+// deleted comes back when expire ends its hold.
+type jobQueue struct {
+	mu         sync.Mutex
+	runID      string
+	present    bool
+	held       bool
+	deliveries int64
+	receives   int
+	holds      int
+	deletes    int
+	deleteErr  error
+}
+
+func newJobQueue(runID string) *jobQueue { return &jobQueue{runID: runID, present: true} }
+
+func (q *jobQueue) take() (azure.Received, error) {
+	if !q.present || q.held {
+		return azure.Received{}, azure.ErrNoRun
+	}
+	q.deliveries++
+	return azure.Received{Workspace: ws, RunID: q.runID, Deliveries: q.deliveries}, nil
+}
+
+func (q *jobQueue) Receive(context.Context) (azure.Received, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.receives++
+	got, err := q.take()
+	if err == nil {
+		q.present = false
+	}
+	return got, err
+}
+
+func (q *jobQueue) Hold(context.Context) (azure.Held, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.holds++
+	got, err := q.take()
+	if err != nil {
+		return azure.Held{}, err
+	}
+	q.held = true
+	return azure.Held{Received: got, Delete: func(context.Context) error {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		q.deletes++
+		if q.deleteErr != nil {
+			return q.deleteErr
+		}
+		q.present, q.held = false, false
+		return nil
+	}}, nil
+}
+
+// expire ends a hold: a message not deleted is back on the queue.
+func (q *jobQueue) expire() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.held = false
+}
+
+func (q *jobQueue) onQueue() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.present
+}
+
+// azureJob is a job execution on the Azure host (runFrom gives it its queue).
+func azureJob(t *testing.T, claims bool) *testProc {
+	p := newTestProc(t, config.ModeJob)
+	p.env["SPECPLAN_HOST"] = "azure"
+	p.env["SPECPLAN_STORES"] = `{"dispatch":"https://acct.queue.core.windows.net"}`
+	if claims {
+		p.env["SPECPLAN_RUN_CLAIM"] = "true"
+	}
+	return p
+}
+
+func (p *testProc) runFrom(q *jobQueue) int {
+	proc := p.process()
+	proc.claimMessage = func(cfg config.Runner) claimFunc {
+		return queueClaimer(cfg, func(config.Runner) (queueTaker, error) { return q, nil })
+	}
+	proc.claimRetry = 1
+	return run(context.Background(), proc)
+}
+
+// With claims on, a job execution holds its message, claims the run, and only
+// then deletes the message.
+func TestAzureJobWithClaimsHoldsClaimsThenDeletes(t *testing.T) {
+	q := newJobQueue(runA)
+	p := azureJob(t, true)
+	if code := p.runFrom(q); code != 0 || len(p.executed) != 1 {
+		t.Fatalf("exit %d executed %v", code, p.executed)
+	}
+	if q.holds != 1 || q.receives != 0 || q.deletes != 1 || q.onQueue() {
+		t.Errorf("holds %d receives %d deletes %d on queue %v", q.holds, q.receives, q.deletes, q.onQueue())
+	}
+	if c := p.claimSeen[0]; c.Executor != model.ExecutorJob || c.RunID != runA {
+		t.Errorf("claim %+v", c)
+	}
+}
+
+// A claim that fails for a reason other than "taken" leaves the message on
+// the queue: the next execution, once the hold ends, claims and executes the
+// run. The run is executed exactly once.
+func TestAzureJobFailedClaimLeavesTheRunForTheNextExecution(t *testing.T) {
+	q := newJobQueue(runA)
+	first := azureJob(t, true)
+	first.blobs.putErr = errors.New("storage unavailable")
+	if code := first.runFrom(q); code != 1 {
+		t.Fatalf("failed claim: exit %d, want 1", code)
+	}
+	if len(first.executed) != 0 || first.blobs.readRunInput(runA) {
+		t.Fatal("a run whose claim failed was executed or read")
+	}
+	if n := len(first.claims()); n != 3 {
+		t.Errorf("%d claim attempts, want 3", n)
+	}
+	if q.deletes != 0 || !q.onQueue() {
+		t.Fatalf("deletes %d, on queue %v: the message must be left", q.deletes, q.onQueue())
+	}
+	// While held, another execution finds nothing.
+	idle := azureJob(t, true)
+	if code := idle.runFrom(q); code != 0 || len(idle.executed) != 0 {
+		t.Fatalf("while held: exit %d executed %v", code, idle.executed)
+	}
+	q.expire()
+	second := azureJob(t, true)
+	second.blobs = first.blobs
+	second.blobs.putErr = nil
+	if code := second.runFrom(q); code != 0 {
+		t.Fatalf("second execution: exit %d", code)
+	}
+	if total := len(first.executed) + len(idle.executed) + len(second.executed); total != 1 || len(second.executed) != 1 {
+		t.Fatalf("executed %v, %v, %v; want the run once, by the second execution", first.executed, idle.executed, second.executed)
+	}
+	if q.onQueue() || q.deletes != 1 {
+		t.Errorf("deletes %d, on queue %v", q.deletes, q.onQueue())
+	}
+	// The message that comes back again (its delete had failed) runs nothing.
+	q2 := newJobQueue(runA)
+	third := azureJob(t, true)
+	third.blobs = first.blobs
+	if code := third.runFrom(q2); code != 0 || len(third.executed) != 0 || q2.deletes != 1 || q2.onQueue() {
+		t.Fatalf("claimed run delivered again: exit %d executed %v deletes %d", code, third.executed, q2.deletes)
+	}
+}
+
+// A claimed run whose message can't be deleted is still executed: the claim
+// keeps the message, when it comes back, from running it again.
+func TestAzureJobClaimedRunWithAFailedDeleteRuns(t *testing.T) {
+	q := newJobQueue(runA)
+	q.deleteErr = errors.New("pop receipt mismatch")
+	p := azureJob(t, true)
+	if code := p.runFrom(q); code != 0 || len(p.executed) != 1 {
+		t.Fatalf("exit %d executed %v", code, p.executed)
+	}
+}
+
+// A message whose claim keeps failing is dropped on its maxDeliveries-th
+// delivery, so it does not start executions until it expires.
+func TestAzureJobDropsAMessageAfterMaxDeliveries(t *testing.T) {
+	q := newJobQueue(runA)
+	for i := int64(1); i <= maxDeliveries; i++ {
+		p := azureJob(t, true)
+		p.blobs.putErr = errors.New("storage unavailable")
+		if code := p.runFrom(q); code != 1 || len(p.executed) != 0 {
+			t.Fatalf("delivery %d: exit %d executed %v", i, code, p.executed)
+		}
+		if on := q.onQueue(); on != (i < maxDeliveries) {
+			t.Fatalf("delivery %d: on queue %v", i, on)
+		}
+		q.expire()
+	}
+}
+
+// Another runner has the run: the message is deleted and nothing is read.
+func TestAzureJobFindsTheRunTaken(t *testing.T) {
+	q := newJobQueue(runA)
+	p := azureJob(t, true)
+	if err := (&runner.Claimer{Blobs: p.blobs.BlobStore, Workspace: ws, Executor: model.ExecutorWarm, Nonce: "warm"}).Claim(context.Background(), runA); err != nil {
+		t.Fatal(err)
+	}
+	if code := p.runFrom(q); code != 0 || len(p.executed) != 0 || p.blobs.readRunInput(runA) {
+		t.Fatalf("exit %d executed %v", code, p.executed)
+	}
+	if q.deletes != 1 || q.onQueue() {
+		t.Errorf("deletes %d, on queue %v", q.deletes, q.onQueue())
+	}
+}
+
+// A job with bad settings still takes its message and fails once, as before.
+func TestAzureJobWithBadSettingsConsumesTheMessage(t *testing.T) {
+	q := newJobQueue(runA)
+	p := azureJob(t, true)
+	p.env["SPECPLAN_RUN_TIMEOUT"] = "forever"
+	if code := p.runFrom(q); code != 2 {
+		t.Fatalf("exit %d, want 2", code)
+	}
+	if q.deletes != 1 || q.onQueue() || len(p.claims()) != 0 {
+		t.Errorf("deletes %d, on queue %v, claims %v", q.deletes, q.onQueue(), p.claims())
+	}
+}
+
+// Without claims a job execution deletes its message as it receives it,
+// before anything else: that is its only protection against running a run
+// twice. It writes no claim.
+func TestAzureJobWithoutClaimsDeletesFirst(t *testing.T) {
+	q := newJobQueue(runA)
+	p := azureJob(t, false)
+	p.runErr = errors.New("status chunk not written")
+	if code := p.runFrom(q); code != 1 || len(p.executed) != 1 {
+		t.Fatalf("exit %d executed %v", code, p.executed)
+	}
+	if q.receives != 1 || q.holds != 0 || q.onQueue() || len(p.claims()) != 0 {
+		t.Errorf("receives %d holds %d on queue %v claims %v", q.receives, q.holds, q.onQueue(), p.claims())
+	}
+	// A held message given to a job without claims (never done by the Azure
+	// receiver) is deleted before the run starts, and not run if that fails.
+	held := newJobQueue(runB)
+	held.deleteErr = errors.New("delete refused")
+	h := azureJob(t, false)
+	proc := h.process()
+	proc.claimMessage = func(config.Runner) claimFunc {
+		return func(ctx context.Context) (claimed, error) {
+			got, err := held.Hold(ctx)
+			return claimed{RunID: got.RunID, Delete: got.Delete}, err
+		}
+	}
+	if code := run(context.Background(), proc); code != 1 || len(h.executed) != 0 || held.deletes != 1 {
+		t.Fatalf("exit %d executed %v deletes %d", code, h.executed, held.deletes)
+	}
+}

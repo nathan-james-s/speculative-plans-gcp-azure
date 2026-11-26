@@ -1,0 +1,15 @@
+# Build context for images/runner/Dockerfile: only what the image needs.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+!images/runner/providers.hcl
+!images/runner/providers.lock.hcl
+!images/runner/mirror.sh
+!policies/plan/
+!LICENSE
+!NOTICE
+!images/go-licenses.sh
+**/testdata
+**/*_test.go

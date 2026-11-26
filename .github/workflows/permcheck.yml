@@ -1,0 +1,101 @@
+# Permission drift check (FR-048): every day, and on demand, read the live
+# Azure deployment's role assignments, role definitions, and credentials and
+# fail if any plan identity can write, lock, or read across workspaces, any
+# runner identity can reach the shared records, any caller can reach state or
+# secrets, or any platform identity has a key, client secret, or unexpected
+# federated credential. The rules are in tests/conformance/permcheck.
+#
+# Set up once, in the repository's Actions variables (no secrets):
+#   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID
+#       an Entra application with a federated credential for this workflow
+#       (repo:<owner>/<repo>:ref:refs/heads/main), Reader on the subscription,
+#       and owner of the platform's three applications (or Application.Read.All)
+#   SPECPLAN_AZURE_RESOURCE_GROUP   the platform's resource group (output resource_group_name)
+#   SPECPLAN_AZURE_APP_IDS          client IDs of the API, CLI, and agent applications, comma-separated
+# The job is skipped until they are set.
+#
+# The gcp job checks a deploy/gcp deployment the same way. Set up once, also as
+# Actions variables:
+#   GCP_WORKLOAD_IDENTITY_PROVIDER  a workload identity provider trusting this
+#       repository's GitHub OIDC tokens (projects/<number>/locations/global/
+#       workloadIdentityPools/<pool>/providers/<provider>), whose principal holds,
+#       on the platform's project: roles/iam.securityReviewer, roles/run.viewer,
+#       roles/datastore.viewer (the assignments), and storage.hmacKeys.list and
+#       storage.managedFolders.list (a small custom role)
+#   SPECPLAN_GCP_PROJECT, SPECPLAN_GCP_REGION, SPECPLAN_GCP_NAME
+#       the project, region, and deploy/gcp name of the deployment
+# The pool must not be one that a platform identity trusts. The job is skipped
+# until they are set.
+name: permcheck
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  azure:
+    if: ${{ vars.AZURE_CLIENT_ID != '' && vars.SPECPLAN_AZURE_RESOURCE_GROUP != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # OIDC sign-in to Azure; no stored credential
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Load pinned versions
+        run: grep -v '^#' versions.env >> "$GITHUB_ENV"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Check permissions
+        env:
+          SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          RESOURCE_GROUP: ${{ vars.SPECPLAN_AZURE_RESOURCE_GROUP }}
+          APP_IDS: ${{ vars.SPECPLAN_AZURE_APP_IDS }}
+        run: >
+          go run ./tests/conformance/cmd/permcheck
+          -host azure -credential azcli
+          -subscription "$SUBSCRIPTION"
+          -resource-group "$RESOURCE_GROUP"
+          -app-ids "$APP_IDS"
+
+  gcp:
+    if: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.SPECPLAN_GCP_PROJECT != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # workload identity federation into Google Cloud; no stored key
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Load pinned versions
+        run: grep -v '^#' versions.env >> "$GITHUB_ENV"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      # Writes an external-account credential file and sets
+      # GOOGLE_APPLICATION_CREDENTIALS, which permcheck reads and nothing else.
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      - name: Check permissions
+        env:
+          PROJECT: ${{ vars.SPECPLAN_GCP_PROJECT }}
+          REGION: ${{ vars.SPECPLAN_GCP_REGION }}
+          NAME: ${{ vars.SPECPLAN_GCP_NAME }}
+        run: >
+          go run ./tests/conformance/cmd/permcheck
+          -host gcp
+          -project "$PROJECT"
+          -region "$REGION"
+          -name "$NAME"

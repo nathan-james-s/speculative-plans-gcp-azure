@@ -1,0 +1,6 @@
+# Build context for tests/warmprobe/Dockerfile: only what the probe needs.
+*
+!go.mod
+!go.sum
+!tests/warmprobe/
+tests/warmprobe/*_test.go

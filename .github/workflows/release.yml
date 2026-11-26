@@ -1,0 +1,216 @@
+# Release (FR-004, FR-054): on a version tag, test the tagged commit, then build,
+# scan, attest, and sign both images, and only then tag them and publish the CLI.
+#
+# Order matters. Each image is pushed by digest only, with no tag, and scanned by
+# that digest; a critical vulnerability fails the job before the image is attested,
+# signed, or tagged. The version tag is added last, so a tag only ever names a
+# scanned, attested, and signed digest. The GitHub release with the CLI binaries
+# is created only after both images passed.
+#
+# Set up once in the repository settings:
+#   - an environment named "release" (Settings > Environments) with the protection
+#     you want, for example required reviewers and "Selected tags: v*". The images
+#     job runs in it, so nothing is pushed until it allows the run;
+#   - after the first release, the planapi and runner packages' visibility set to
+#     public (GitHub creates a new package as private), so adopters can pull them.
+# The workflow uses only the job's GITHUB_TOKEN and GitHub's OIDC token: no stored
+# secret.
+name: release
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag points at a commit on the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: git merge-base --is-ancestor "$GITHUB_SHA" "origin/$DEFAULT_BRANCH"
+      - name: Load pinned versions
+        run: grep -v '^#' versions.env >> "$GITHUB_ENV"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Install OpenTofu, Terragrunt, conftest, and gitleaks (checked against versions.env)
+        run: make ci-tools
+      - run: go build ./...
+      # A missing tool fails the test instead of skipping it.
+      - name: Tests, with the real tools required
+        env:
+          SPECPLAN_REQUIRE_TOOLS: "1"
+        run: go test -race ./...
+      - name: Known vulnerabilities in dependencies
+        run: make vulncheck
+
+  images:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io
+      id-token: write # keyless cosign signing and provenance
+      attestations: write # build provenance
+    strategy:
+      matrix:
+        image: [planapi, runner]
+    outputs:
+      planapi: ${{ steps.digest.outputs.planapi }}
+      runner: ${{ steps.digest.outputs.runner }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Load pinned versions
+        run: grep -v '^#' versions.env >> "$GITHUB_ENV"
+      - name: Image name
+        # ghcr.io needs a lowercase repository path.
+        env:
+          IMAGE_NAME: ${{ matrix.image }}
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}/${IMAGE_NAME}" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Pushed by digest only: no tag points at the image until it has passed the
+      # scan and is attested and signed.
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: images/${{ matrix.image }}/Dockerfile
+          platforms: linux/amd64
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            PLANAPI_BASE_IMAGE=${{ env.PLANAPI_BASE_IMAGE }}
+            GO_IMAGE=${{ env.RUNNER_GO_IMAGE }}
+            BASE_IMAGE=${{ env.RUNNER_BASE_IMAGE }}
+            OPENTOFU_VERSION=${{ env.OPENTOFU_VERSION }}
+            TERRAGRUNT_VERSION=${{ env.TERRAGRUNT_VERSION }}
+            CONFTEST_VERSION=${{ env.CONFTEST_VERSION }}
+            GITLEAKS_VERSION=${{ env.GITLEAKS_VERSION }}
+            OPENTOFU_SHA256_LINUX_AMD64=${{ env.OPENTOFU_SHA256_LINUX_AMD64 }}
+            TERRAGRUNT_SHA256_LINUX_AMD64=${{ env.TERRAGRUNT_SHA256_LINUX_AMD64 }}
+            CONFTEST_SHA256_LINUX_AMD64=${{ env.CONFTEST_SHA256_LINUX_AMD64 }}
+            GITLEAKS_SHA256_LINUX_AMD64=${{ env.GITLEAKS_SHA256_LINUX_AMD64 }}
+            OPENTOFU_SHA256_LINUX_ARM64=${{ env.OPENTOFU_SHA256_LINUX_ARM64 }}
+            TERRAGRUNT_SHA256_LINUX_ARM64=${{ env.TERRAGRUNT_SHA256_LINUX_ARM64 }}
+            CONFTEST_SHA256_LINUX_ARM64=${{ env.CONFTEST_SHA256_LINUX_ARM64 }}
+            GITLEAKS_SHA256_LINUX_ARM64=${{ env.GITLEAKS_SHA256_LINUX_ARM64 }}
+            TERRAGRUNT_LICENSE_SHA256=${{ env.TERRAGRUNT_LICENSE_SHA256 }}
+      # A critical finding, fixed upstream or not, fails the job here, so the image
+      # is never attested, signed, or tagged, and nothing is released.
+      - name: Scan image for vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          image-ref: ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+          version: ${{ env.TRIVY_VERSION }}
+          vuln-type: os,library
+          severity: CRITICAL
+          ignore-unfixed: false
+          exit-code: "1"
+          format: table
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      - name: Sign image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: cosign sign --yes "${IMAGE}@${DIGEST}"
+      - name: Tag the scanned, attested, and signed digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: docker buildx imagetools create --tag "${IMAGE}:${GITHUB_REF_NAME}" "${IMAGE}@${DIGEST}"
+      - id: digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE_NAME: ${{ matrix.image }}
+        run: echo "${IMAGE_NAME}=${DIGEST}" >> "$GITHUB_OUTPUT"
+
+  release:
+    # Only after both images passed the scan and are signed.
+    needs: [verify, images]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the GitHub release
+      id-token: write # provenance for the CLI binaries
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Load pinned versions
+        run: grep -v '^#' versions.env >> "$GITHUB_ENV"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Build iac for each platform
+        run: |
+          mkdir -p dist
+          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; do
+            os="${target%/*}"; arch="${target#*/}"; ext=""
+            [ "$os" = windows ] && ext=".exe"
+            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 go build -trimpath \
+              -ldflags "-s -w -X main.version=${GITHUB_REF_NAME}" \
+              -o "dist/iac_${os}_${arch}${ext}" ./cmd/iac
+          done
+          (cd dist && sha256sum -- * > SHA256SUMS)
+      - name: Attest build provenance of the binaries
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: dist/iac_*
+      - name: Release notes with the image digests
+        env:
+          PLANAPI_DIGEST: ${{ needs.images.outputs.planapi }}
+          RUNNER_DIGEST: ${{ needs.images.outputs.runner }}
+        run: |
+          prefix="ghcr.io/${GITHUB_REPOSITORY,,}"
+          cat > notes.md <<EOF
+          ## Images
+
+          Set these in \`images\` (by digest; the roots refuse tags). See docs/releases.md for
+          each host: on GCP, set \`image_mirror = true\`, because Cloud Run cannot pull from ghcr.io.
+
+          \`\`\`hcl
+          images = {
+            planapi = "${prefix}/planapi@${PLANAPI_DIGEST}"
+            runner  = "${prefix}/runner@${RUNNER_DIGEST}"
+          }
+          \`\`\`
+
+          Verify an image before you use it:
+
+          \`\`\`bash
+          gh attestation verify oci://${prefix}/runner@${RUNNER_DIGEST} --repo ${GITHUB_REPOSITORY}
+          cosign verify ${prefix}/runner@${RUNNER_DIGEST} \\
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \\
+            --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}"
+          \`\`\`
+          EOF
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --notes-file notes.md --generate-notes

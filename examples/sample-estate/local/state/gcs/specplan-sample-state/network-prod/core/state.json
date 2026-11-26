@@ -1,0 +1,39 @@
+{
+  "version": 4,
+  "terraform_version": "1.13.9",
+  "serial": 1,
+  "lineage": "66f71541-260a-4620-82ad-40187d20c6fe",
+  "outputs": {
+    "vpc_id": {
+      "value": "vpc-of-network-prod-91d3",
+      "type": "string"
+    }
+  },
+  "resources": [
+    {
+      "mode": "managed",
+      "type": "terraform_data",
+      "name": "vpc",
+      "provider": "provider[\"terraform.io/builtin/terraform\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "id": "vpc-of-network-prod-91d3",
+            "input": {
+              "value": "10.0.0.0/16",
+              "type": "string"
+            },
+            "output": {
+              "value": "10.0.0.0/16",
+              "type": "string"
+            },
+            "triggers_replace": null
+          },
+          "sensitive_attributes": []
+        }
+      ]
+    }
+  ],
+  "check_results": null
+}

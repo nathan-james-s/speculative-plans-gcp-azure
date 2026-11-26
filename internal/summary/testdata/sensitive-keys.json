@@ -1,0 +1,236 @@
+{
+    "format_version": "1.2",
+    "terraform_version": "1.13.9",
+    "variables": {
+        "creds": {
+            "value": {
+                "password": "S3cretPassw0rd-ob",
+                "username": "admin"
+            }
+        },
+        "encoded": {
+            "value": "Unc0mmon-Enc0ding-Secret"
+        },
+        "flag": {
+            "value": true
+        },
+        "short": {
+            "value": "ab1c5"
+        },
+        "tokens": {
+            "value": {
+                "K3y-Secret-Name-77": "v4lue-secret-1234"
+            }
+        }
+    },
+    "planned_values": {
+        "outputs": {
+            "tok": {
+                "sensitive": true,
+                "type": [
+                    "map",
+                    "string"
+                ],
+                "value": {
+                    "K3y-Secret-Name-77": "v4lue-secret-1234"
+                }
+            }
+        },
+        "root_module": {
+            "resources": [
+                {
+                    "address": "terraform_data.copy",
+                    "mode": "managed",
+                    "type": "terraform_data",
+                    "name": "copy",
+                    "provider_name": "terraform.io/builtin/terraform",
+                    "schema_version": 0,
+                    "values": {
+                        "input": {
+                            "flag": true,
+                            "gzip": "H4sIAAAAAAAA/wAYAOf/VW5jMG1tb24tRW5jMGRpbmctU2VjcmV0AAAA//8DABAPgnkYAAAA",
+                            "names": [
+                                "K3y-Secret-Name-77"
+                            ],
+                            "password": "not-a-secret",
+                            "short": "ab1c5",
+                            "utf16": "VQBuAGMAMABtAG0AbwBuAC0ARQBuAGMAMABkAGkAbgBnAC0AUwBlAGMAcgBlAHQA"
+                        },
+                        "triggers_replace": null
+                    },
+                    "sensitive_values": {
+                        "input": {
+                            "names": [
+                                false
+                            ]
+                        },
+                        "output": {}
+                    }
+                }
+            ]
+        }
+    },
+    "resource_changes": [
+        {
+            "address": "terraform_data.copy",
+            "mode": "managed",
+            "type": "terraform_data",
+            "name": "copy",
+            "provider_name": "terraform.io/builtin/terraform",
+            "change": {
+                "actions": [
+                    "create"
+                ],
+                "before": null,
+                "after": {
+                    "input": {
+                        "flag": true,
+                        "gzip": "H4sIAAAAAAAA/wAYAOf/VW5jMG1tb24tRW5jMGRpbmctU2VjcmV0AAAA//8DABAPgnkYAAAA",
+                        "names": [
+                            "K3y-Secret-Name-77"
+                        ],
+                        "password": "not-a-secret",
+                        "short": "ab1c5",
+                        "utf16": "VQBuAGMAMABtAG0AbwBuAC0ARQBuAGMAMABkAGkAbgBnAC0AUwBlAGMAcgBlAHQA"
+                    },
+                    "triggers_replace": null
+                },
+                "after_unknown": {
+                    "id": true,
+                    "input": {
+                        "names": [
+                            false
+                        ]
+                    },
+                    "output": true
+                },
+                "before_sensitive": false,
+                "after_sensitive": {
+                    "input": {
+                        "names": [
+                            false
+                        ]
+                    },
+                    "output": {}
+                }
+            }
+        }
+    ],
+    "output_changes": {
+        "tok": {
+            "actions": [
+                "create"
+            ],
+            "before": null,
+            "after": {
+                "K3y-Secret-Name-77": "v4lue-secret-1234"
+            },
+            "after_unknown": false,
+            "before_sensitive": true,
+            "after_sensitive": true
+        }
+    },
+    "prior_state": {
+        "format_version": "1.0",
+        "terraform_version": "1.13.9",
+        "values": {
+            "outputs": {
+                "tok": {
+                    "sensitive": true,
+                    "value": {
+                        "K3y-Secret-Name-77": "v4lue-secret-1234"
+                    },
+                    "type": [
+                        "map",
+                        "string"
+                    ]
+                }
+            },
+            "root_module": {}
+        }
+    },
+    "configuration": {
+        "provider_config": {
+            "terraform": {
+                "name": "terraform",
+                "full_name": "terraform.io/builtin/terraform"
+            }
+        },
+        "root_module": {
+            "outputs": {
+                "tok": {
+                    "sensitive": true,
+                    "expression": {
+                        "references": [
+                            "var.tokens"
+                        ]
+                    }
+                }
+            },
+            "resources": [
+                {
+                    "address": "terraform_data.copy",
+                    "mode": "managed",
+                    "type": "terraform_data",
+                    "name": "copy",
+                    "provider_config_key": "terraform",
+                    "expressions": {
+                        "input": {
+                            "references": [
+                                "var.tokens",
+                                "var.short",
+                                "var.flag",
+                                "var.encoded",
+                                "var.encoded"
+                            ]
+                        }
+                    },
+                    "schema_version": 0
+                }
+            ],
+            "variables": {
+                "creds": {
+                    "type": [
+                        "object",
+                        {
+                            "password": "string",
+                            "username": "string"
+                        }
+                    ],
+                    "default": {
+                        "password": "S3cretPassw0rd-ob",
+                        "username": "admin"
+                    },
+                    "sensitive": true
+                },
+                "encoded": {
+                    "type": "string",
+                    "default": "Unc0mmon-Enc0ding-Secret",
+                    "sensitive": true
+                },
+                "flag": {
+                    "type": "bool",
+                    "default": true,
+                    "sensitive": true
+                },
+                "short": {
+                    "type": "string",
+                    "default": "ab1c5",
+                    "sensitive": true
+                },
+                "tokens": {
+                    "type": [
+                        "map",
+                        "string"
+                    ],
+                    "default": {
+                        "K3y-Secret-Name-77": "v4lue-secret-1234"
+                    },
+                    "sensitive": true
+                }
+            }
+        }
+    },
+    "timestamp": "2026-11-22T16:51:01Z",
+    "errored": false
+}

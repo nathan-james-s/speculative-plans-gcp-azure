@@ -1,0 +1,116 @@
+#!/bin/bash
+# Boot configuration of the egress proxy (modules/gcp-hardened). It runs at
+# every start and is the VM's only configuration: no SSH, no service account.
+#
+# nginx reads the TLS server name (SNI) of each connection that the route
+# sends here, and connects to that name, resolved by the VPC's DNS, only when
+# the name is on the source's list: runners (${runner_cidr}) and the Plan API
+# (${api_cidr}) each have their own. A connection with no server name, or with
+# a name not on its list, is closed. Nothing is forwarded at the IP level.
+set -eu
+echo "specplan-egress: boot configuration start"
+
+# No SSH: Debian's image starts sshd. Stop it and mask it (masking works even
+# where a unit is absent), so nothing listens on port 22 even if a firewall
+# rule or a key were added later. This runs first, at every boot.
+systemctl disable --now ssh.socket ssh.service || true
+systemctl mask ssh.socket ssh.service
+if systemctl is-active --quiet ssh.service || systemctl is-active --quiet ssh.socket; then
+  echo "specplan-egress: sshd is still running; stopping the boot configuration"
+  exit 1
+fi
+
+sysctl -w net.ipv4.ip_forward=0
+sysctl -w net.ipv6.conf.all.forwarding=0
+
+export DEBIAN_FRONTEND=noninteractive
+for i in 1 2 3 4 5 6; do
+  if apt-get update && apt-get install -y --no-install-recommends nginx libnginx-mod-stream nftables unattended-upgrades; then
+    break
+  fi
+  sleep 10
+done
+
+# Security updates every day, rebooting when an update needs it.
+cat > /etc/apt/apt.conf.d/20auto-upgrades <<'EOF'
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+EOF
+cat > /etc/apt/apt.conf.d/52specplan-reboot <<'EOF'
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-Time "04:00";
+EOF
+systemctl enable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer
+
+cat > /etc/nginx/nginx.conf <<'EOF'
+include /etc/nginx/modules-enabled/*.conf;
+user www-data;
+worker_processes 1;
+worker_rlimit_nofile 8192;
+pid /run/nginx.pid;
+error_log /dev/ttyS0 warn;
+events { worker_connections 4096; }
+stream {
+  resolver 169.254.169.254 valid=30s ipv6=off;
+  resolver_timeout 5s;
+  log_format egress 'specplan-egress $time_iso8601 src=$remote_addr sni="$ssl_preread_server_name" upstream=$upstream_addr status=$status sent=$bytes_sent received=$bytes_received';
+  access_log /dev/ttyS0 egress;
+  # Keys are "<source> <name>", up to 260 characters; nginx refuses to start
+  # with the default bucket size (64) once a name is long (measured).
+  map_hash_bucket_size 512;
+  map_hash_max_size 4096;
+
+  geo $specplan_source {
+    default none;
+    ${runner_cidr} runner;
+    ${api_cidr} api;
+  }
+
+  # Exact names only; anything else goes to a closed port and is refused.
+  map "$specplan_source $ssl_preread_server_name" $specplan_upstream {
+    default 127.0.0.1:9;
+%{ for h in runner_destinations ~}
+    "runner ${h}" ${h}:443;
+%{ endfor ~}
+%{ for h in api_destinations ~}
+    "api ${h}" ${h}:443;
+%{ endfor ~}
+  }
+
+  server {
+    listen 8443;
+    ssl_preread on;
+    preread_timeout 10s;
+    proxy_connect_timeout 10s;
+    proxy_timeout 3600s;
+    proxy_pass $specplan_upstream;
+  }
+}
+EOF
+rm -f /etc/nginx/sites-enabled/default
+# A configuration nginx refuses leaves the proxy closed: nothing is redirected
+# to it and nothing is forwarded, so only Google APIs stay reachable.
+if ! nginx -t; then
+  systemctl stop nginx
+  echo "specplan-egress: nginx refused the configuration; egress beyond Google APIs is closed"
+  exit 1
+fi
+systemctl enable nginx
+systemctl restart nginx
+
+# TCP 443 from the two subnets goes to nginx, whatever address it was sent to;
+# nothing is forwarded.
+nft -f - <<'EOF'
+table ip specplan_egress
+delete table ip specplan_egress
+table ip specplan_egress {
+  chain prerouting {
+    type nat hook prerouting priority dstnat; policy accept;
+    ip saddr { ${runner_cidr}, ${api_cidr} } tcp dport 443 redirect to :8443
+  }
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+  }
+}
+EOF
+echo "specplan-egress: boot configuration done"

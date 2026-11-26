@@ -1,0 +1,93 @@
+{
+  "version": 4,
+  "terraform_version": "1.13.9",
+  "serial": 1,
+  "lineage": "34d54ea1-9ff8-246c-d7ed-5215278a34c3",
+  "outputs": {
+    "conn": {
+      "value": "postgres://app:Pl4nted-S3cret-Value-91c2@db1",
+      "type": "string",
+      "sensitive": true
+    }
+  },
+  "resources": [
+    {
+      "mode": "managed",
+      "type": "terraform_data",
+      "name": "db",
+      "provider": "provider[\"terraform.io/builtin/terraform\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "id": "644ec838-7913-6ea1-e7e4-3f214e7f84bf",
+            "input": {
+              "value": {
+                "name": "db1",
+                "password": "Pl4nted-S3cret-Value-91c2"
+              },
+              "type": [
+                "object",
+                {
+                  "name": "string",
+                  "password": "string"
+                }
+              ]
+            },
+            "output": {
+              "value": {
+                "name": "db1",
+                "password": "Pl4nted-S3cret-Value-91c2"
+              },
+              "type": [
+                "object",
+                {
+                  "name": "string",
+                  "password": "string"
+                }
+              ]
+            },
+            "triggers_replace": null
+          },
+          "sensitive_attributes": [
+            [
+              {
+                "type": "get_attr",
+                "value": "input"
+              },
+              {
+                "type": "get_attr",
+                "value": "password"
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "mode": "managed",
+      "type": "terraform_data",
+      "name": "leaky",
+      "provider": "provider[\"terraform.io/builtin/terraform\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "id": "859b0129-2fc7-eef8-1fee-0e58524b438a",
+            "input": {
+              "value": "UGw0bnRlZC1TM2NyZXQtVmFsdWUtOTFjMg==",
+              "type": "string"
+            },
+            "output": {
+              "value": "UGw0bnRlZC1TM2NyZXQtVmFsdWUtOTFjMg==",
+              "type": "string"
+            },
+            "triggers_replace": null
+          },
+          "sensitive_attributes": []
+        }
+      ]
+    }
+  ],
+  "check_results": null
+}

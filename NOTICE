@@ -1,0 +1,15 @@
+Speculative plans for OpenTofu and Terragrunt
+Copyright 2026 Nathan Strandberg
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+The container images built from images/ also contain third-party software, each
+under its own license: OpenTofu (MPL-2.0), Terragrunt (MIT), conftest
+(Apache-2.0), gitleaks (MIT), git (GPL-2.0, installed in the runner image from
+its Debian base image's packages), the OpenTofu provider plugins listed in
+images/runner/providers.hcl (each under its own license, MPL-2.0 for the
+HashiCorp providers), the Go modules listed in go.mod, and the packages of the
+base images named in versions.env. Their source is available from their
+upstream projects at the versions pinned in versions.env and
+images/runner/providers.hcl; the source of git and of the other Debian packages
+is available from Debian for the release the base image names.

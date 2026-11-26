@@ -1,0 +1,12 @@
+# Build context for images/planapi/Dockerfile: only what the image needs, so local
+# state, *.tfvars, and credentials in a checkout never reach the Docker daemon.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+!LICENSE
+!NOTICE
+!images/go-licenses.sh
+**/testdata
+**/*_test.go

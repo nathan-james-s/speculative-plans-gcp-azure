@@ -1,0 +1,49 @@
+{
+  "workspaces": [
+    {
+      "name": "payments-dev",
+      "state_locations": [
+        {
+          "cloud": "gcp",
+          "backend": "gcs",
+          "bucket": "specplan-sample-state",
+          "prefix": "payments-dev/",
+          "workspace": "payments-dev"
+        }
+      ],
+      "runner_ref": "dev-harness",
+      "identity_ref": "dev-harness",
+      "third_party_credentials": {
+        "TF_VAR_db_password": "payments-db-password"
+      }
+    },
+    {
+      "name": "network-prod",
+      "state_locations": [
+        {
+          "cloud": "gcp",
+          "backend": "gcs",
+          "bucket": "specplan-sample-state",
+          "prefix": "network-prod/",
+          "workspace": "network-prod"
+        }
+      ],
+      "runner_ref": "dev-harness",
+      "identity_ref": "dev-harness"
+    }
+  ],
+  "assignments": [
+    {
+      "principal": "entra:dev-alice",
+      "caller_type": "developer",
+      "workspace": "payments-dev",
+      "operations": ["plan", "drift", "generate"]
+    },
+    {
+      "principal": "entra:dev-bob",
+      "caller_type": "developer",
+      "workspace": "network-prod",
+      "operations": ["plan"]
+    }
+  ]
+}

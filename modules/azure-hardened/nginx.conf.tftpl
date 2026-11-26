@@ -1,0 +1,52 @@
+# Written once at first boot by cloud-init (modules/azure-hardened). The only
+# server is the stream proxy below; there is no HTTP server.
+user www-data;
+worker_processes auto;
+worker_rlimit_nofile 16384;
+pid /run/nginx.pid;
+error_log /var/log/nginx/error.log notice;
+include /etc/nginx/modules-enabled/*.conf;
+
+events {
+  worker_connections 4096;
+}
+
+stream {
+  # Azure DNS. The proxy resolves each allowed name itself; the address the
+  # client dialled is never used.
+  resolver 168.63.129.16 valid=30s ipv6=off;
+  resolver_timeout 5s;
+
+  # A key is a host name of up to 253 characters. With the default bucket size
+  # (the CPU's cache line, 32 to 128 bytes) nginx refuses to start once one
+  # name is longer than about 46 characters, and every outbound connection of
+  # the platform goes through this proxy.
+  map_hash_bucket_size 512;
+  map_hash_max_size 4096;
+
+  # Allowed server name -> where to connect. "hostnames" matches the
+  # platform's own *.<domain> entries against subdomains only; the names the
+  # deployment adds are exact. Anything else, including a ClientHello with no
+  # server name (an IP literal), goes to a closed local port and is dropped.
+  map $ssl_preread_server_name $egress_upstream {
+    hostnames;
+    default 127.0.0.1:9;
+%{ for n in allowed_names ~}
+    ${n} $ssl_preread_server_name:443;
+%{ endfor ~}
+  }
+
+  log_format egress '$time_iso8601 client=$remote_addr '
+                    'name="$ssl_preread_server_name" upstream=$upstream_addr '
+                    'status=$status sent=$bytes_sent received=$bytes_received';
+  access_log /var/log/nginx/egress.log egress;
+
+  server {
+    listen 8443;
+    ssl_preread on;
+    preread_timeout 10s;
+    proxy_pass $egress_upstream;
+    proxy_connect_timeout 10s;
+    proxy_timeout 10m;
+  }
+}

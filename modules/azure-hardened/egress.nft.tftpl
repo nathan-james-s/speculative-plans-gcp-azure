@@ -1,0 +1,30 @@
+#!/usr/sbin/nft -f
+# Written once at first boot by cloud-init (modules/azure-hardened).
+# TCP 443 from the virtual network (in practice the environment subnet, the
+# only one routed here), to any address but this VM's, is redirected to the
+# stream proxy on 8443. Nothing is forwarded. Only this table is replaced;
+# rules others add (the VM agent's) are left alone.
+add table ip egress
+delete table ip egress
+
+table ip egress {
+  chain prerouting {
+    type nat hook prerouting priority dstnat; policy accept;
+    ip saddr ${address_space} ip daddr != ${proxy_ip} tcp dport 443 redirect to :8443
+  }
+
+  chain input {
+    type filter hook input priority filter; policy accept;
+    ct state established,related accept
+    iif "lo" accept
+    # Azure's platform address (DHCP, DNS, the VM agent).
+    ip saddr 168.63.129.16 accept
+    ip saddr ${address_space} tcp dport 8443 accept
+    # Nothing else from the virtual network reaches this VM.
+    ip saddr ${address_space} drop
+  }
+
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+  }
+}

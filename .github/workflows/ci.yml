@@ -1,0 +1,122 @@
+# Checks every pull request and every push to main. Read-only: the jobs use no
+# secret and only a read token, so a pull request from a fork runs the same checks
+# with nothing to leak. Tool versions come from versions.env.
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Load pinned versions
+        run: grep -v '^#' versions.env >> "$GITHUB_ENV"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Install OpenTofu, Terragrunt, conftest, and gitleaks (checked against versions.env)
+        run: make ci-tools
+      # The generate test plans with a real provider from a mirror, as a runner
+      # does; each package is checked against images/runner/providers.lock.hcl.
+      - name: Provider mirror for the tests (checked against providers.lock.hcl)
+        run: make provider-mirror PROVIDER_MIRROR="$RUNNER_TEMP/provider-mirror"
+      - run: go build ./...
+      # The tests that attack the guarantees run the real tools; with these set, a
+      # missing tool or provider mirror fails the test instead of skipping it.
+      - name: Tests, with the real tools and the provider mirror required
+        env:
+          SPECPLAN_REQUIRE_TOOLS: "1"
+          SPECPLAN_REQUIRE_PROVIDER_MIRROR: "1"
+        run: SPECPLAN_PROVIDER_MIRROR="$RUNNER_TEMP/provider-mirror" go test -race ./...
+      - run: make lint
+      - name: Known vulnerabilities in dependencies
+        run: make vulncheck
+      - name: Generated code is up to date
+        run: make generate && git diff --exit-code -- internal/api/gen
+
+  # The runner starts untrusted tools as the tool user, never as root. That test
+  # needs root, so it runs in a root container (the Go image from versions.env).
+  root:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Untrusted tools never run as root, tested as root
+        run: make test-root
+
+  # Both images, built as a release builds them (every tool download checked
+  # against its pin in versions.env, every provider against
+  # images/runner/providers.lock.hcl), then a plan inside the runner image with
+  # no network. Nothing is pushed.
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build the Plan API image
+        run: make image-planapi
+      - name: Build the runner image and plan inside it
+        run: sh images/runner/smoke.sh
+
+  infrastructure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Load pinned versions
+        run: grep -v '^#' versions.env >> "$GITHUB_ENV"
+      - uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1
+        with:
+          tofu_version: ${{ env.OPENTOFU_VERSION }}
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - run: tofu fmt -check -recursive deploy modules examples
+      - run: terraform fmt -check -recursive deploy modules examples
+      - name: Validate every root with both tools
+        run: make tf-validate
+      - name: Offline Terraform tests with both tools (mocked providers)
+        run: make tf-test
+
+  policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Load pinned versions
+        run: grep -v '^#' versions.env >> "$GITHUB_ENV"
+      - name: Install conftest (checked against versions.env)
+        run: make ci-tools CI_TOOLS=conftest
+      - name: Policy tests
+        run: conftest verify --policy policies/plan
+
+  workflows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Load pinned versions
+        run: grep -v '^#' versions.env >> "$GITHUB_ENV"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Lint the GitHub Actions workflows
+        run: go run "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"

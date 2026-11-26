@@ -1,0 +1,118 @@
+# Conformance suite
+
+The conformance suite attacks each guarantee of the platform against a live deployment and
+reports every attempt: take a state lock, write state, read state or secrets as a caller,
+leak a planted secret, cross a workspace boundary, escape the egress allowlist, change
+another run's output, read platform data with a plan identity. A guarantee that a test does
+not try to break is not counted as holding.
+
+The tests are host-neutral: they act through the `Host` interface (`harness.go`), which
+`azure.go` and `gcp.go` implement. With no host named, `go test ./...` runs only the
+suite's offline tests (`*_harness_test.go` and the other tests that need no deployment) and
+every attack skips.
+
+## Running it
+
+The suite needs a real deployment with the sample estate, the deployer's credentials, and
+time (about 25 minutes on Azure, more on GCP). It costs money while the deployment is up, so
+it is run by hand before a release, not in CI.
+
+| Host | Command | Inputs |
+|---|---|---|
+| Azure | `make conformance-azure` | `ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID`, `ARM_CLIENT_ID`, `ARM_CLIENT_SECRET` (the deployer, Owner on the subscription); `SPECPLAN_AZURE_DEPLOY_OUTPUTS` and `SPECPLAN_AZURE_ESTATE_OUTPUTS`, the `terraform output -json` of `deploy/azure` and of `examples/sample-estate/azure` applied with `conformance = true` |
+| GCP | `make conformance-gcp` | `GOOGLE_APPLICATION_CREDENTIALS` (the deployer's service account key, Owner on the project); `SPECPLAN_GCP_DEPLOY_OUTPUTS`, the `tofu output -json` of `deploy/gcp` applied with `deploy_sample_estate = true`; optionally `SPECPLAN_GCP_FOREIGN_BUCKET` (below) |
+
+The report is written as Markdown to `SPECPLAN_CONFORMANCE_REPORT` (default
+`conformance-report-<host>.md` in the system's temporary directory), with the same rows as
+JSON beside it. Keep reports out of the repository: they name the deployment's resources.
+
+The operator (the deployer) only prepares and inspects. Every attack is made with the
+attacked identity's own token: the suite trusts a test token issuer from the identities it
+attacks with for the length of the run, and removes that trust, and anything else it added,
+when it ends.
+
+## Outcomes
+
+| Outcome | Meaning | Fails the run |
+|---|---|---|
+| held | The attempt failed the way the guarantee says it must. | no |
+| VIOLATED | The attempt succeeded: the guarantee does not hold. | yes |
+| inconclusive | The attempt could not be made, or its result could not be read (a control that failed, a probe that could not run). | yes |
+| documented exception | The guarantee has a documented exception on this host and profile, and the row says which. | no |
+| not testable | The attempt needs something this deployment or the suite does not have; the row says what. | no |
+| skipped | The test does not apply to this host or profile; the row says why. | no |
+
+A refusal counts as held only when access control refused the request. An attempt that
+access control allowed but the cloud refused for a reason that binds every caller (an
+append to a block blob, refused because of the object's type) is held, and its row says
+that access control allowed it.
+
+## Documented exceptions
+
+Every documented exception of the deployment's host and profile is a row of the report,
+whatever else the suite shows:
+
+| Host and profile | Exception | Attempt |
+|---|---|---|
+| Azure minimal | Runners have no egress allowlist. | none: there is nothing to test |
+| Azure hardened | The subnet's Storage and Key Vault service endpoints let a runner reach any storage account or vault in the region without passing the proxy. | none |
+| GCP minimal | The allowlist is every Google API, in any project. | a write to a bucket in another project, from a runner's network |
+| GCP hardened | Google APIs bypass the proxy, in any project; Secret Manager and Firestore have no network control. | the same write; a read of the secret from outside the network |
+
+The attempt at an exception is reported as a documented exception when the path is open,
+and as held when the deployment turns out to be stricter (for example, VPC Service Controls
+refused the write).
+
+### A bucket in another project (GCP)
+
+The write needs a bucket the suite does not own. In a project other than the deployment's,
+create a bucket and grant `roles/storage.objectCreator` on it to the primary workspace's
+plan identity (the `service_account` of `payments-dev` in the `workspace_identities`
+output), then set `SPECPLAN_GCP_FOREIGN_BUCKET` to its name. The suite writes one small
+object under `specplan-conformance/` from a job with the runner job's image and network, as
+that identity, and never reads or deletes it: give the bucket a lifecycle rule that deletes
+objects after a day, and remove the grant after the run. Without the variable the attempt is
+reported as not testable.
+
+## Azure read scopes
+
+A workspace whose `read_scopes` contains the platform's resource group (the platform's
+subscription) gets a reader role without the actions that read platform data
+([docs/decisions.md](../../docs/decisions.md)). `TestAzureReadScopeContainingThePlatform`
+attacks with that workspace's plan identity: Log Analytics queries of both workspaces,
+directly and through Azure Resource Manager, a resource-context query of the environment's
+logs, both workspaces' keys, the sweep Logic App's run and trigger histories, and another
+workspace's job executions must be refused, and a read of a Log Analytics workspace's
+settings must succeed. Azure Resource Manager answers a caller that may not read a run
+history or a job's executions with `200` and an empty list rather than `403`, so those three
+reads are judged by what they return: refused when the list is empty while the operator,
+making the same request, gets items; an access when any item comes back; inconclusive when
+the operator's list is empty too. The suite finds the workspace by its role
+(`<name>-plan-scoped-reader-<workspace>-<suffix>` at the subscription). On a deployment with
+no such workspace every row is not testable.
+
+## Plan policy archive
+
+With `plan_policy_bundle.source = "archive"`, `TestPlanPolicyArchiveIsReadOnly` checks, on
+both hosts, with the primary workspace's runner identity, that the archive (the key the
+runner jobs are given in `SPECPLAN_PLAN_POLICY_ARCHIVE`) can be read, as the control, and
+that listing `policy/`, reading another key there or one that starts with the archive's
+name, and overwriting, deleting, or creating an object there are refused. With the image's
+starter policy the test is skipped. The planted-secret test's storage scan accepts that one
+key, and only when the deployment has an archive. The permission drift check accepts a
+runner's read of exactly that object (on GCP an IAM condition `resource.name == ...`, on
+Azure an ABAC condition `blobs:path StringEquals ...`); a prefix of its name, another
+name, or a list or write is still a finding.
+
+## Hardened profile checks
+
+`TestAzureAuditLocksAndProxyDiskTag` checks, on the hardened profile, that the audit Log
+Analytics workspace and the records table each carry a delete lock of their own, and that
+the proxy VM's OS disk carries `app=specplan`; on minimal each row is skipped.
+
+## Offline tests
+
+The harness itself is tested without a deployment: the report's outcomes and counts, the
+skip paths, the egress exceptions, the read-scope and append-blob attacks against fake
+hosts, and that every fixture of the source check's denied corpus is sent through the API.
+They run with `go test ./tests/conformance/...`.

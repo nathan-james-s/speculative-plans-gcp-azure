@@ -1,0 +1,103 @@
+{
+  "version": 4,
+  "terraform_version": "1.13.9",
+  "serial": 3,
+  "lineage": "55e371e2-9195-4f22-95e4-cb7206e8c6c1",
+  "outputs": {
+    "conn": {
+      "value": "postgres://app:Sampl3-Planted-Secret-7Qx9@orders",
+      "type": "string",
+      "sensitive": true
+    }
+  },
+  "resources": [
+    {
+      "mode": "managed",
+      "type": "terraform_data",
+      "name": "db",
+      "provider": "provider[\"terraform.io/builtin/terraform\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "id": "4f0b8a52-6f0e-2d1c-9a4e-7c1d2b3a4e5f",
+            "input": {
+              "value": {
+                "name": "orders",
+                "password": "Sampl3-Planted-Secret-7Qx9"
+              },
+              "type": [
+                "object",
+                {
+                  "name": "string",
+                  "password": "string"
+                }
+              ]
+            },
+            "output": {
+              "value": {
+                "name": "orders",
+                "password": "Sampl3-Planted-Secret-7Qx9"
+              },
+              "type": [
+                "object",
+                {
+                  "name": "string",
+                  "password": "string"
+                }
+              ]
+            },
+            "triggers_replace": null
+          },
+          "sensitive_attributes": [
+            [
+              {
+                "type": "get_attr",
+                "value": "input"
+              },
+              {
+                "type": "get_attr",
+                "value": "password"
+              }
+            ],
+            [
+              {
+                "type": "get_attr",
+                "value": "output"
+              },
+              {
+                "type": "get_attr",
+                "value": "password"
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "mode": "managed",
+      "type": "terraform_data",
+      "name": "legacy",
+      "provider": "provider[\"terraform.io/builtin/terraform\"]",
+      "instances": [
+        {
+          "schema_version": 0,
+          "attributes": {
+            "id": "9d4c2e71-3b5a-4f86-8e0d-1a2b3c4d5e6f",
+            "input": {
+              "value": "U2FtcGwzLVBsYW50ZWQtU2VjcmV0LTdReDk=",
+              "type": "string"
+            },
+            "output": {
+              "value": "U2FtcGwzLVBsYW50ZWQtU2VjcmV0LTdReDk=",
+              "type": "string"
+            },
+            "triggers_replace": null
+          },
+          "sensitive_attributes": []
+        }
+      ]
+    }
+  ],
+  "check_results": null
+}

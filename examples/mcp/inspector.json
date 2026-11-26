@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "iac-local": {
+      "type": "stdio",
+      "command": "bin/iac",
+      "args": ["mcp"],
+      "env": {
+        "IAC_API_URL": "http://127.0.0.1:8080",
+        "IAC_TOKEN": "entra:dev-alice",
+        "IAC_CONFIG": "bin/no-iac-config.toml"
+      }
+    },
+    "specplan-remote": {
+      "type": "http",
+      "url": "http://127.0.0.1:8080/mcp",
+      "headers": {
+        "Authorization": "Bearer entra:dev-alice"
+      }
+    }
+  }
+}

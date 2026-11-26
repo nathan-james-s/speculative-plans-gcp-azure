@@ -1,0 +1,28 @@
+{
+  "azure": {
+    "read_pattern": "(?i)^[a-z0-9.]+(/[a-z0-9.]+)+/read$",
+    "list_actions": []
+  },
+  "gcp": {
+    "format": "^[a-z][a-zA-Z0-9]*\\.[a-zA-Z0-9]+\\.[a-zA-Z]+$",
+    "verbs": ["get", "list", "getIamPolicy"],
+    "refused_prefixes": [
+      "storage.objects.",
+      "datastore.",
+      "firestore.",
+      "run.executions.",
+      "run.tasks.",
+      "logging.logEntries.",
+      "logging.privateLogEntries.",
+      "secretmanager.versions.access",
+      "iam.serviceAccounts.getAccessToken",
+      "iam.serviceAccounts.getOpenIdToken",
+      "container.secrets.",
+      "gkehub.gateway.",
+      "apigee.developerappkeys.",
+      "apigee.developerapps.",
+      "apigee.keyvaluemapentries.",
+      "firebaseauth.users."
+    ]
+  }
+}

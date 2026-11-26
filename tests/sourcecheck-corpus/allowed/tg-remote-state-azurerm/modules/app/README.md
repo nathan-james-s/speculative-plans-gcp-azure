@@ -1,0 +1,3 @@
+# app
+
+An example module.

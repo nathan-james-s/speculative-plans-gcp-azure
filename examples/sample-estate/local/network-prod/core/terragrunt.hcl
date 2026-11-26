@@ -1,0 +1,2 @@
+# See main.tf.
+inputs = {}

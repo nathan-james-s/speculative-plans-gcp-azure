@@ -1,0 +1,28 @@
+# Platform gitleaks configuration for run output. The runner always passes this file
+# with --config, so nothing in a submitted bundle can replace or extend it.
+
+title = "speculative-plans platform output scan"
+
+[extend]
+useDefault = true
+
+# gitleaks' default rules miss a plain `client_secret = "..."` assignment
+# (research.md R7). This rule catches common secret-looking assignments in rendered
+# plan text, JSON summaries, and tool error text. The value must not start with "("
+# or "[" so that "(sensitive value)", "(known after apply)", and the redaction
+# placeholder are not reported.
+[[rules]]
+id = "specplan-generic-secret-assignment"
+description = "Secret-looking value assigned to a secret-looking name"
+regex = '''(?i)["']?[a-z0-9_.-]*(?:password|passwd|pwd|secret|client_secret|api[_-]?key|access[_-]?key|private[_-]?key|token|connection[_-]?string|sas)["']?\s*(?:=|:|=>|->)\s*["']?([^\s"'`,;()\[\]{}]{8,})'''
+secretGroup = 1
+entropy = 3.0
+keywords = [
+  "password", "passwd", "pwd", "secret", "api_key", "api-key", "apikey",
+  "access_key", "access-key", "accesskey", "private_key", "private-key", "privatekey",
+  "token", "connection_string", "connection-string", "connectionstring", "sas",
+]
+
+[[allowlists]]
+description = "the redaction placeholder"
+regexes = ['''\[REDACTED\]''']

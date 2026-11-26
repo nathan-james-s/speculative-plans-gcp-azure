@@ -1,0 +1,10 @@
+# Generates request/response types, a net/http server interface, and a client from
+# the frozen Plan API contract. Run `make generate`; never edit the output by hand.
+package: gen
+output: internal/api/gen/planapi.gen.go
+generate:
+  models: true
+  std-http-server: true
+  client: true
+output-options:
+  skip-prune: true

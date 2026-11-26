@@ -1,0 +1,24 @@
+# Changes here decide what a plan identity or a runner can reach, so they need review
+# by the repository owner. Enable "Require review from Code Owners" on the default branch.
+/modules/*-workspace/        @nathan-james-s
+/modules/*-platform/         @nathan-james-s
+/modules/azure-hardened/     @nathan-james-s
+/modules/gcp-hardened/       @nathan-james-s
+/modules/read-actions/       @nathan-james-s
+/modules/azure-state-read/   @nathan-james-s
+/modules/azure-agent-id/     @nathan-james-s
+/deploy/                     @nathan-james-s
+/images/                     @nathan-james-s
+/policies/                   @nathan-james-s
+/internal/sourcecheck/       @nathan-james-s
+/internal/redact/            @nathan-james-s
+/internal/authz/             @nathan-james-s
+/internal/auth/              @nathan-james-s
+/internal/runner/            @nathan-james-s
+/internal/locate/            @nathan-james-s
+/.github/                    @nathan-james-s
+/.specify/memory/            @nathan-james-s
+/internal/cloud/             @nathan-james-s
+/internal/model/             @nathan-james-s
+/versions.env                @nathan-james-s
+/Makefile                    @nathan-james-s
