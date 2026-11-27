@@ -759,8 +759,8 @@ needs to know. The records of what did run are in
 The entries marked "recorded on 2026-11-25" were added by an audit of this specification
 against those records. Accepting each of them as a gap, instead of closing it, was decided
 under the owner's delegation
-([docs/decisions.md](../../docs/decisions.md#how-these-decisions-were-made)) and awaits the
-owner's confirmation.
+([docs/decisions.md](../../docs/decisions.md#how-these-decisions-were-made)); the owner
+confirmed the entries on 2026-11-27, as they stood after the run of 2026-11-26.
 
 **Cannot be tested with the accounts available** (one Azure subscription in one tenant, one
 GCP project with no organization and no billing-account rights, and a private GitHub

@@ -561,12 +561,14 @@ open with T158).
   - Done, seen 2026-11-25: CI on the default branch passes, the image job included.
   - 2026-11-24: every CI job's steps ran locally and pass (a formatting failure in `deploy/azure/main.tf` was fixed); every pinned action commit exists. The install script and the hosted runner are only tested by the first run on GitHub.
 - [ ] T182 Delete merged worktrees and branches
+  - 2026-11-27: thirteen merged worktrees were to go; nine are removed with their branches, and the pre-publication history is kept as a bundle outside the repository. Left: four agent worktrees locked by a session that is still running, and two agent worktrees whose commits were never merged (their files are all present in the current tree, by another route).
 
 ### Clean-up
 
 - [ ] T183 ⚡ Delete Azure `NetworkWatcherRG` and the GCP `default` network
 - [ ] T184 👤 When live testing is over: delete the Azure deployer secret and the GCP deployer key
-- [ ] T185 Save the raw conformance reports from the local working directories outside the repository, then delete the directories, the stale state file and the local images
+- [x] T185 Save the raw conformance reports from the local working directories outside the repository, then delete the directories, the stale state file and the local images
+  - Done 2026-11-27: every run's reports are in the archive directory outside the repository, with a bundle of all local branches; the working directories, their stale state files and the local images are deleted.
   - 2026-11-24: reports copied to an archive directory outside the repository. Left: delete the working directories after the last live run.
 
 ---
@@ -585,7 +587,9 @@ left open is here.
 - [x] T198 Add a provider with a settable sensitive attribute to the test mirror, so the replacement of a sensitive attribute by a variable reference is proven with a real provider (US8 scenario 2)
   - Done 2026-11-27: the test mirror carries `hashicorp/tfcoremock` (test only: not in the runner image or the approved catalog); `TestLocalGenerateSettableSensitiveAttribute` imports a resource with sensitive attributes through the real generate path. `hashicorp/tls` and `hashicorp/local` were tried first and support no import. The test found a defect: the output secret scanner redacted the runner's own `var.` references for attributes named like a secret; fixed with a test. Not run on Linux before CI.
 - [ ] T199 Decide and close the remaining lost-run case: a claim that is written, reports an error, and cannot be read back
+  - Decided 2026-11-27 by the owner: retry the claim and its read-back until a deadline on every path, keeping at-most-once. In progress.
 - [ ] T200 Design decisions the audit raised, for the owner: run output stays readable to its requester after their assignment to that workspace is removed; `count` on a comparison of a sensitive value shows one bit of it per plan; three data-source types that may return content are not refused (`google_compute_instance_serial_port`, `google_runtimeconfig_variable`, `azurerm_automation_variable_*`); a parent-folder search with a fallback is now always refused when the file is absent
+  - Decided 2026-11-27 by the owner: a run is readable only while its requester is assigned to its workspace; a sensitive value in `count` (which reveals the whole value in one plan, not one bit) is closed in the source check; the three data-source types join the refused list; the parent-folder refusal stays as it is. In progress.
   - Done when: each is decided and recorded in `docs/decisions.md`, with a rule or a test where the decision needs one.
 - [x] T201 Bound the unit listing: `GET /v1/units` and the remote `list_units` tool read a whole bundle into memory with no reservation
   - Done 2026-11-27: a unit listing checks the stored manifest against the size limits before reading, streams each file, and is limited per caller (2) and by a per-instance byte budget (128 MiB, 10 s wait); refusals are 422 `bundle_validation` and 429 `rate_limit`. Left: the limits have no environment variable, and these 429s, like the older "Busy" ones, send no `Retry-After` although the contract says a 429 always does.
@@ -593,7 +597,8 @@ left open is here.
   - Done 2026-11-27, offline: the cross-workspace secret attack (`TestRunnerReadsOnlyItsOwnWorkspaceSecret`; its judging is tested offline, the attack has not run on a deployment); eight rights added to the Azure preflight, with a test that compares the list with what the modules create (the action names are not checked against a live listing); a test-only hook to inspect a dev run's directory, used by every e2e test to check the state copies; `REGISTRY` defaults to `localhost/specplan`.
 - [x] T203 Merge the documentation branch and bring the adopter docs up to this audit's changes: 241 denied fixtures on the next run, the refusal of `data "local_command"` in `docs/security-model.md`, and the open items above in the status page
   - Done 2026-11-26: the documentation branch is merged; the adopter docs carry the 241 fixtures, the refusal of `data "local_command"`, and the results and open items of the run of 2026-11-26.
-- [ ] T204 👤 Owner confirms the entries recorded in spec.md "Accepted gaps" on 2026-11-25, or re-opens the tasks they close (T084, T089, T098, T103, T164, T195)
+- [x] T204 👤 Owner confirms the entries recorded in spec.md "Accepted gaps" on 2026-11-25, or re-opens the tasks they close (T084, T089, T098, T103, T164, T195)
+  - Done 2026-11-27: the owner confirmed the entries listed in spec.md "Accepted gaps" as they stood after the run of 2026-11-26.
   - 2026-11-26: the live run closed or narrowed several of these entries (a full conformance run on hardened, the Agent ID one-pass destroy, generate with a real provider, Terraform for the Agent ID objects); spec.md "Accepted gaps" shows what is left for the owner to confirm.
 
 ---
