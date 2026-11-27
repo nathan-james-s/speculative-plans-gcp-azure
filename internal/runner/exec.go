@@ -40,6 +40,9 @@ type unitRun struct {
 	outputs        map[string]map[string]bool
 	readsSensitive bool
 	seenCaptures   map[string]bool
+	// static is the unit's failed static check (static.go): its errors, shown
+	// in full; the unit is not planned. Nil when the check passed.
+	static *unitResult
 }
 
 // unitResult is what planning a unit produced. planJSON and schemaJSON hold
@@ -49,12 +52,25 @@ type unitResult struct {
 	planJSON   []byte
 	schemaJSON []byte
 	// errText is unredacted error text from the tools. It is redacted and
-	// truncated before it is written anywhere.
+	// truncated before it is written anywhere. Only the static tier's (static
+	// is set) and the runner's own text about a time limit or a cancellation
+	// is ever shown; any other failure shows FailedText instead (failure.go).
 	errText string
 	// toolText reports that errText is a tool's own error output (stderr),
 	// rather than OpenTofu's diagnostics or the runner's own text.
 	toolText bool
-	timedOut bool
+	// static reports that the result is the unit's static check (static.go),
+	// which ran with no credential, no state, and no dependency output in
+	// reach, so its errors are shown in full.
+	static    bool
+	timedOut  bool
+	cancelled bool
+	// diags are the error diagnostics of a failed plan's event stream, which
+	// are shown only when every one is on the allowlist (failure.go).
+	diags []diagnostic
+	// progress is what the plan's event stream gave, held until the unit's
+	// outcome is known (failure.go).
+	progress *heldProgress
 	// denied, when set, stops the whole run: a gate between the unit's init
 	// and its plan denied it (downloaded.go).
 	denied *stop
@@ -127,10 +143,13 @@ func (p *pipeline) tool(u *unitRun, args ...string) (string, []string) {
 }
 
 // planUnit runs the generated-code gate, init, plan, show -json, and providers
-// schema -json for one unit.
-// Progress chunks come only from the plan's event stream. Init is the first
-// command that touches the unit's backend, so prepareUnits must have run: when
-// the state object is missing, init itself fails for a read-only identity.
+// schema -json for one unit, after its static check passed (static.go).
+// Everything here can reach state, credentials, or dependency outputs, so a
+// failure shows FailedText (failure.go), and the progress of the plan's event
+// stream is held in the result until the unit's outcome is known. Init is the
+// first command that touches the unit's backend, so prepareUnits must have
+// run: when the state object is missing, init itself fails for a read-only
+// identity.
 func (p *pipeline) planUnit(ctx context.Context, u *unitRun, fast bool) (result unitResult) {
 	defer func() { result = p.afterUnit(u, result) }()
 	if r, done := p.checkGenerated(ctx, u); done {
@@ -151,7 +170,8 @@ func (p *pipeline) planUnit(ctx context.Context, u *unitRun, fast bool) (result 
 	}
 
 	pr, pw := io.Pipe()
-	events := &eventReader{emit: func(pg Progress) { p.chunks.progress(context.WithoutCancel(ctx), u.unit.Dir, pg) }}
+	held := &heldProgress{}
+	events := &eventReader{emit: held.add}
 	var wg sync.WaitGroup
 	wg.Go(func() { events.read(pr) })
 	path, args = p.tool(u, append(planArgs(u.planFile, fast), p.operationPlanFlags()...)...)
@@ -166,12 +186,7 @@ func (p *pipeline) planUnit(ctx context.Context, u *unitRun, fast bool) (result 
 		return unitResult{exitCode: model.ExitError, errText: overlongError(events.overlong)}
 	}
 	if res.ExitCode != model.ExitNoChanges && res.ExitCode != model.ExitChanges {
-		text := strings.Join(events.errors, "\n\n")
-		fromTool := false
-		if text == "" {
-			text, fromTool = stderrErrors(res.Stderr), true
-		}
-		return unitResult{exitCode: model.ExitError, errText: withFallback(text, "plan", res.ExitCode), toolText: fromTool}
+		return planFailure(events, res)
 	}
 	exit := res.ExitCode
 
@@ -187,7 +202,22 @@ func (p *pipeline) planUnit(ctx context.Context, u *unitRun, fast bool) (result 
 	if r, done := toolFailure(ctx, "providers schema", res, err); done {
 		return r
 	}
-	return unitResult{exitCode: exit, planJSON: planJSON, schemaJSON: res.Stdout}
+	return unitResult{exitCode: exit, planJSON: planJSON, schemaJSON: res.Stdout, progress: held}
+}
+
+// planFailure is the result of a plan that exited with an error: OpenTofu's
+// error diagnostics, or the tool's own error text when it reported none.
+func planFailure(events *eventReader, res ProcResult) unitResult {
+	text := strings.Join(events.errors, "\n\n")
+	fromTool := false
+	if text == "" {
+		text, fromTool = stderrErrors(res.Stderr), true
+	}
+	r := unitResult{exitCode: model.ExitError, errText: withFallback(text, "plan", res.ExitCode), toolText: fromTool}
+	if !fromTool && !events.dropped {
+		r.diags = events.diags
+	}
+	return r
 }
 
 // toolFailure turns a failed or non-zero process into a unit result. It reports
@@ -197,7 +227,7 @@ func toolFailure(ctx context.Context, step string, res ProcResult, err error) (u
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return unitResult{exitCode: model.ExitError, timedOut: true, errText: "The run reached its time limit during " + step + "."}, true
 	case ctx.Err() != nil:
-		return unitResult{exitCode: model.ExitError, errText: "The run was cancelled during " + step + "."}, true
+		return unitResult{exitCode: model.ExitError, cancelled: true, errText: "The run was cancelled during " + step + "."}, true
 	case errors.Is(err, ErrOutputTooLarge):
 		return unitResult{exitCode: model.ExitError, errText: "The output of " + step + " was larger than the runner accepts."}, true
 	case err != nil:

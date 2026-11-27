@@ -7,12 +7,21 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"time"
 )
 
 // Progress is the body of a progress chunk. It carries a phase, a resource
 // address, an action, and counts, and nothing else: no values and no tool text
 // (research.md R6).
+//
+// What a unit's progress may say depends on whether the unit's outcome is
+// known (failure.go). While a unit runs, its progress is phase-level only:
+// start, validate, planning (and planning again, with the seconds elapsed,
+// every heartbeatEvery), none of which depends on anything the unit's tools
+// read. The progress OpenTofu's event stream gives (refresh counts, planned
+// changes and drift by address, the change summary) is held in memory and
+// written only once the unit has succeeded, just before its done chunk; for a
+// unit that failed it is dropped, because which resources were planned before
+// a plan failed, and how many, can spell a secret.
 type Progress struct {
 	Phase    string          `json:"phase"`
 	Address  string          `json:"address,omitempty"`
@@ -20,6 +29,9 @@ type Progress struct {
 	Count    int             `json:"count,omitempty"`
 	Counts   *ProgressCounts `json:"counts,omitempty"`
 	ExitCode *int            `json:"exit_code,omitempty"`
+	// Elapsed is the seconds since the unit began planning, on a planning
+	// heartbeat.
+	Elapsed int `json:"elapsed_s,omitempty"`
 }
 
 // ProgressCounts mirrors OpenTofu's change summary.
@@ -32,12 +44,14 @@ type ProgressCounts struct {
 
 // Progress phases.
 const (
-	PhaseStart   = "start"   // a unit began; emitted by the runner
-	PhaseRefresh = "refresh" // resources refreshed so far
-	PhasePlan    = "plan"    // a planned change to one resource
-	PhaseDrift   = "drift"   // a resource changed outside OpenTofu
-	PhaseSummary = "summary" // the unit's change counts
-	PhaseDone    = "done"    // a unit finished, with its exit code
+	PhaseStart    = "start"    // a unit began; emitted by the runner
+	PhaseValidate = "validate" // the unit's static check began (static.go)
+	PhasePlanning = "planning" // the unit passed its static check and its plan began; repeated as a heartbeat
+	PhaseRefresh  = "refresh"  // resources refreshed (held until the unit succeeds)
+	PhasePlan     = "plan"     // a planned change to one resource (held)
+	PhaseDrift    = "drift"    // a resource changed outside OpenTofu (held)
+	PhaseSummary  = "summary"  // the unit's change counts (held)
+	PhaseDone     = "done"     // a unit finished, with its exit code
 )
 
 // event is the subset of OpenTofu's machine-readable UI events the runner reads.
@@ -61,21 +75,31 @@ type event struct {
 	} `json:"diagnostic"`
 }
 
-// eventReader turns the event stream into progress and keeps error diagnostics
-// for the failure message. It never keeps any other text.
+// eventReader turns the event stream into progress and keeps error
+// diagnostics, which the runner shows only where they provably carry no value
+// (failure.go). It never keeps any other text. The plan path's emit holds the
+// progress until the unit's outcome is known (heldProgress).
 type eventReader struct {
-	emit        func(Progress)
-	refreshed   int
-	lastRefresh time.Time
-	errors      []string
-	errorBytes  int
-	sawSummary  bool
+	emit             func(Progress)
+	refreshed        int
+	refreshDelivered bool
+	errors           []string
+	// diags are the error diagnostics, as OpenTofu reported them, that the
+	// allowlist is judged on (failure.go).
+	diags []diagnostic
+	// dropped is set when an error diagnostic was not kept.
+	dropped    bool
+	errorBytes int
+	sawSummary bool
 	// overlong counts lines longer than maxEventLine, which were dropped. A
 	// plan whose stream had one is reported as failed (overlongError).
 	overlong int
 }
 
-const refreshEvery = 2 * time.Second
+// diagnostic is one error diagnostic of OpenTofu's event stream.
+type diagnostic struct {
+	Summary, Detail, Address string
+}
 
 // Limits on what the event stream may make the runner hold. One event is one
 // line; a line longer than maxEventLine is read past, never kept, so a tool
@@ -122,7 +146,14 @@ func (e *eventReader) read(r io.Reader) {
 			break
 		}
 	}
-	if e.refreshed > 0 {
+	e.deliverRefresh()
+}
+
+// deliverRefresh emits the number of resources refreshed, once, at the end
+// of the stream (heldProgress puts it first).
+func (e *eventReader) deliverRefresh() {
+	if e.refreshed > 0 && !e.refreshDelivered {
+		e.refreshDelivered = true
 		e.emit(Progress{Phase: PhaseRefresh, Count: e.refreshed})
 	}
 }
@@ -177,10 +208,6 @@ func (e *eventReader) line(line []byte) {
 	switch ev.Type {
 	case "refresh_complete":
 		e.refreshed++
-		if time.Since(e.lastRefresh) >= refreshEvery {
-			e.lastRefresh = time.Now()
-			e.emit(Progress{Phase: PhaseRefresh, Count: e.refreshed})
-		}
 	case "planned_change", "resource_drift":
 		if ev.Change == nil {
 			return
@@ -210,7 +237,11 @@ func (e *eventReader) line(line []byte) {
 			msg = strings.TrimSpace(msg)
 			if e.errorBytes+len(msg) <= maxEventErrors {
 				e.errors = append(e.errors, msg)
+				e.diags = append(e.diags, diagnostic{Summary: d.Summary, Detail: d.Detail, Address: d.Address})
 				e.errorBytes += len(msg)
+			} else {
+				// Not every error is kept, so none of them may be shown.
+				e.dropped = true
 			}
 		}
 	}

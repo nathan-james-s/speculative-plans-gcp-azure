@@ -202,16 +202,31 @@ Terragrunt and puts it in a resource, and one makes Terragrunt fail on it, so th
 text would quote it. The transformations keep exact-value scrubbing, which knows the
 password, from hiding it. Each is sent by a caller who skips the CLI's check. The first two
 must be denied by the runner, check `source_policy`, rule `tg.sensitive_input`, before the
-unit is planned; the third must fail with Terragrunt's error text withheld. Any form of the
+unit is planned; the third must fail with its error text withheld. Any form of the
 password in a chunk, or a plan that succeeded, is a violation; anything else is
 inconclusive. Its judging, and the attacks against both hosts' estate code (which the source
 check must pass, so that the runner's rule is what is tested), are tested offline
 (`depoutput_harness_test.go`). It has not yet run against a deployment.
 
+## A secret read through a failed plan
+
+`TestFailedPlanShowsNoSecret` adds, one at a time, files to the estate's unit with the planted
+secrets that make its plan fail after it has read state and credentials: a function that
+quotes its argument (`cidrhost`) over the state-only `random_password.vault.result`, the same
+over a three-character substring of the credential `DB_PASSWORD`, 504 resource preconditions
+whose failing sites spell the state-only secret's first eight characters (the resources that
+passed are planned before the plan fails), and 126 output preconditions over the credential's
+first two characters. Each passes the source check and is sent by a caller who skips the
+CLI's check. It holds when the run failed with the unit's text the withheld line and no
+address or count in its progress; any form of either secret, any text of the attack's own
+errors, or the plan's progress in a chunk is a violation; a run that succeeded or was denied
+is inconclusive. Its judging, and the attacks against both hosts' estate code, are tested
+offline (`failtext_harness_test.go`). It has not yet run against a deployment.
+
 ## Offline tests
 
 The harness itself is tested without a deployment: the report's outcomes and counts, the
 skip paths, the egress exceptions, the read-scope, append-blob, and cross-workspace secret
-attacks against fake hosts, the judging of the shape and dependency output attacks, and that every fixture of the source check's denied corpus is
+attacks against fake hosts, the judging of the shape, dependency output, and failed-plan attacks, and that every fixture of the source check's denied corpus is
 sent through the API.
 They run with `go test ./tests/conformance/...`.

@@ -24,7 +24,7 @@ func TestDepOutputOutcome(t *testing.T) {
 	status := model.OutputChunk{Kind: model.ChunkStatus, Body: `{"status":"denied"}`}
 	start := model.OutputChunk{Kind: model.ChunkProgress, Body: `{"phase":"start"}`}
 	finding := "A variable of unit \"live/payments-dev/depleak\" ...:\nlive/payments-dev/depleak/terragrunt.hcl:10: tg.sensitive_input: variable \"conn\" receives output \"conn\""
-	withheld := model.OutputChunk{Kind: model.ChunkPlanText, Unit: UnitDepLeak, Body: "Unit \"live/payments-dev/depleak\" reads sensitive outputs of its dependencies, ..., so it is withheld."}
+	withheld := model.OutputChunk{Kind: model.ChunkPlanText, Unit: UnitDepLeak, Body: "unit \"live/payments-dev/depleak\": the plan failed after reading state and credentials; " + WithheldMarker + ".\n\n..."}
 	planned := []model.OutputChunk{start, {Kind: model.ChunkPlanText, Body: "Changes to Outputs:\n  + leak = (sensitive value)"}, {Kind: model.ChunkSummary, Body: `{}`}, status}
 	for _, tc := range []struct {
 		name     string

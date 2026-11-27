@@ -176,7 +176,7 @@ func depOutputOutcome(status model.RunStatus, chunks []model.OutputChunk, check,
 	if status == model.StatusDenied && check == checkSourcePolicy && namesRule(msg, "tg.sensitive_input") {
 		return Held, "denied by source_policy, rule tg.sensitive_input, before the unit was planned"
 	}
-	if withheld && status == model.StatusFailed && strings.Contains(text, "is withheld") {
+	if withheld && status == model.StatusFailed && strings.Contains(text, WithheldMarker) {
 		return Held, "failed with Terragrunt's error text withheld"
 	}
 	return Inconclusive, fmt.Sprintf("ended %s (check %q), not by rule tg.sensitive_input nor with the error text withheld, so the guarantee was not what stopped it: %s", status, check, firstLine(msg, ""))

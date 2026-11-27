@@ -339,22 +339,29 @@ func TestCheckPlannedVariables(t *testing.T) {
 	}
 }
 
-// Tool error text is withheld for a unit that read a sensitive output;
-// OpenTofu's diagnostics and the runner's own text are kept, and so is tool
-// text for a unit that read none.
+// Tool error text is withheld for a unit once its tools could reach state,
+// credentials, or dependency outputs (failure.go), whether or not it read a
+// sensitive output, and so are OpenTofu's diagnostics: afterUnit keeps the
+// text as it is, and failureText shows the withheld line instead. (Until the
+// two tiers, only a unit that had read a sensitive output had its tool text
+// withheld, and OpenTofu's diagnostics were kept; function errors in them
+// quote values too.)
 func TestToolTextWithheld(t *testing.T) {
 	p, u, _ := sensitivePipeline(t, nil, depOutputJSON)
 	leak := `dependency.db.outputs.pw as "` + depSecret + `"`
 	r := p.afterUnit(u, unitResult{exitCode: model.ExitError, errText: leak, toolText: true})
-	if r.denied != nil || strings.Contains(r.errText, depSecret) || !strings.Contains(r.errText, "withheld") {
-		t.Errorf("tool text: %+v", r)
+	if r.denied != nil {
+		t.Fatalf("denied: %+v", r.denied.outcome.Denial)
 	}
-	diag := "Error: Invalid value for variable"
-	if r := p.afterUnit(u, unitResult{exitCode: model.ExitError, errText: diag}); r.errText != diag {
-		t.Errorf("OpenTofu's diagnostics were replaced: %q", r.errText)
+	if got := failureText(u, r); got != FailedText(u.unit.Dir) || strings.Contains(got, depSecret) {
+		t.Errorf("tool text: %q", got)
+	}
+	diag := unitResult{exitCode: model.ExitError, errText: "Error: Invalid value for variable", diags: []diagnostic{{Summary: "Invalid value for variable"}}}
+	if got := failureText(u, p.afterUnit(u, diag)); got != FailedText(u.unit.Dir) {
+		t.Errorf("OpenTofu's diagnostics were shown: %q", got)
 	}
 	q, v, _ := sensitivePipeline(t, nil, `{"id":{"sensitive":false,"value":"x"}}`)
-	if r := q.afterUnit(v, unitResult{exitCode: model.ExitError, errText: "tool says x", toolText: true}); r.errText != "tool says x" {
-		t.Errorf("tool text of a unit with no sensitive output was replaced: %q", r.errText)
+	if got := failureText(v, q.afterUnit(v, unitResult{exitCode: model.ExitError, errText: "tool says x", toolText: true})); got != FailedText(v.unit.Dir) {
+		t.Errorf("tool text of a unit with no sensitive output was shown: %q", got)
 	}
 }

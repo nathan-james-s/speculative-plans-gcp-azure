@@ -84,6 +84,10 @@ func TestDriftRunsThePlanPipeline(t *testing.T) {
 					args = args[i+1:]
 				}
 				line := tool + " " + strings.Join(c.Args, " ")
+				if sub(c) == "prepare-static" {
+					seen["prepare-static"]++
+					continue
+				}
 				for _, a := range c.Args {
 					if strings.HasPrefix(a, "-lock=") && a != "-lock=false" || strings.HasPrefix(a, "-lock-timeout") || a == "-refresh=false" {
 						t.Errorf("argument %q: %s", a, line)
@@ -97,16 +101,18 @@ func TestDriftRunsThePlanPipeline(t *testing.T) {
 					if sub == "plan" && slices.Contains(args, "-refresh-only") != (op == model.RunDriftRefresh) {
 						t.Errorf("%s: -refresh-only is wrong: %s", op, line)
 					}
-				case "show", "providers", "render":
+				case "show", "providers", "render", "validate":
 				default:
 					t.Errorf("unexpected subcommand %q: %s", sub, line)
 				}
 				seen[args[0]]++
 			}
 			// The two Terragrunt units are prepared (generated.go) with one
-			// more init each.
-			if seen["plan"] != 4 || seen["init"] != 6 || seen["show"] != 4 {
-				t.Errorf("commands %v, want init, plan, and show for each of 4 units, and a preparation for each of 2 Terragrunt units", seen)
+			// more init each. Every unit's static check (static.go) adds an
+			// init with no backend and a validate, and each Terragrunt unit's
+			// one more preparation.
+			if seen["plan"] != 4 || seen["init"] != 6+4 || seen["show"] != 4 || seen["validate"] != 4 || seen["prepare-static"] != 2 {
+				t.Errorf("commands %v, want init, plan, and show for each of 4 units, a preparation for each of 2 Terragrunt units, and a static check of each", seen)
 			}
 		})
 	}

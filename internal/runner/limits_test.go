@@ -108,8 +108,9 @@ func TestEventErrorsAreBounded(t *testing.T) {
 	}
 }
 
-// A plan whose event stream had an over-long line fails the unit with a
-// clear message, and the run still reports its end.
+// A plan whose event stream had an over-long line fails the unit, and the run
+// still reports its end. The unit's text is the withheld line: the line's
+// length is the plan's output, which can depend on a secret (failure.go).
 func TestPlanWithOverlongEventLineFails(t *testing.T) {
 	f := newFixture(t)
 	f.proc.planEvents = `{"type":"version"}` + "\n" + strings.Repeat("z", maxEventLine+10) + "\n"
@@ -122,7 +123,7 @@ func TestPlanWithOverlongEventLineFails(t *testing.T) {
 	}
 	f.assertStatusLast(got)
 	text := f.chunksOf(model.ChunkPlanText)
-	if len(text) != 1 || !strings.Contains(text[0].Body, "longer than") {
+	if len(text) != 1 || text[0].Body != FailedText("app") {
 		t.Fatalf("plan text %+v", text)
 	}
 }

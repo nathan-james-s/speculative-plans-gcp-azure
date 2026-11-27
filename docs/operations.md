@@ -518,8 +518,18 @@ live stores by the integration tests (`internal/cloud/azure`, `internal/cloud/gc
 | Source | What it logs |
 |---|---|
 | Plan API | One `request` line per call (method, path, principal, status, duration), `audit` lines, and authentication failures with a reason. Never tokens or bundle content. |
-| Runner | `run started`; one line per gate with its name, result, and duration, and the check for a denial; `run finished` with status, exit code, and policy result. No bundle content, unit names, values, credentials, or state. |
+| Runner | `run started`; one line per gate with its name, result, and duration, and the check for a denial (`static_check` is the gate that runs `tofu validate` on every unit before any credential is loaded); `run finished` with status, exit code, and policy result. No bundle content, unit names, values, credentials, state, or tool output. |
 | Platform storage, the record store, and secrets | Access logs: diagnostic settings to Log Analytics on Azure, Data Access audit logs on GCP (Cloud Storage, Firestore, Secret Manager). |
+
+A unit that fails after its static check is shown to its caller as one line saying the
+details are withheld ([decisions.md](decisions.md#a-failed-plan-shows-only-its-static-errors)).
+Those details are not kept anywhere, in the logs or elsewhere: the runner logs no tool output,
+because a failed plan's errors can quote secret values. To see them, run the same plan
+yourself with the workspace's access: the code the caller sent (`iac` uploads the working
+tree, so ask for the commit or the files), the workspace's read identity, and its mapped
+credentials, with `tofu plan -lock=false` or `terragrunt run -- plan -lock=false`. That
+reads the workspace's state and secrets, so it is an admin's task; do not pass the output
+back to the caller unread.
 
 Refusals the record store holds only as a count (see
 [decisions.md](decisions.md#which-requests-are-audited)) are still each a log line: an

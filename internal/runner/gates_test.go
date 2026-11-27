@@ -252,7 +252,8 @@ func TestPlanSucceedsWithChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 		for k := range p {
-			if !slices.Contains([]string{"phase", "address", "action", "count", "counts", "exit_code"}, k) {
+			// elapsed_s is a planning heartbeat's (failure.go).
+			if !slices.Contains([]string{"phase", "address", "action", "count", "counts", "exit_code", "elapsed_s"}, k) {
 				t.Errorf("progress chunk has field %q: %s", k, c.Body)
 			}
 		}

@@ -651,8 +651,9 @@ same way on both profiles.
   files in the bundle, so an input read from `include.<name>.locals`, a
   `read_terragrunt_config` result, a feature flag, or a stack's `values` counts as possibly
   secret too, though it is not. A registry module that counts with a variable is refused when
-  the caller passes such a value. Error
-  text is a channel this rule does not close ([security-model.md](security-model.md#residual-risks)).
+  the caller passes such a value. Error text, and the progress of a plan that failed, are
+  another channel, closed differently
+  ([a failed plan shows only its static errors](#a-failed-plan-shows-only-its-static-errors)).
 - **How to change it.** Not configurable. Use `for_each` instead of `count` for an
   instance per element of data (`for_each = toset(data.google_compute_zones.available.names)`):
   OpenTofu refuses a sensitive value there itself, so the rule allows it. Or compute the count
@@ -676,8 +677,8 @@ same way on both profiles.
   dependency's outputs (rule `tg.dependency_outputs`), and an `inputs` that sets dependency
   outputs must be written so the check can see which variable each one reaches: an object with
   literal names, `dependency.<name>.outputs`, or `merge()` of those. Every value of a sensitive
-  output also joins the scrub set, and for a unit that read one, the tools' own error text is
-  withheld; OpenTofu's diagnostics are kept.
+  output also joins the scrub set, and no error text of the unit's plan is shown
+  ([a failed plan shows only its static errors](#a-failed-plan-shows-only-its-static-errors)).
 - **Why.** Terragrunt passes a dependency's outputs to the unit as plain input variables, so the
   mark the dependency's state records is lost, and a unit that declared the receiving variable
   without `sensitive = true` and put it in an output had the value printed in clear, in plan
@@ -697,14 +698,77 @@ same way on both profiles.
   `inputs = merge(local.common.inputs, { ... })` where `common` is read from a file that has
   dependency blocks of its own), and
   one that uses a value read with `read_terragrunt_config` from a file with dependency blocks
-  in a `generate`, `remote_state`, or other Terragrunt setting. When such a unit fails, its
-  Terragrunt error text is replaced by a note; run it with Terragrunt yourself to see it. An
+  in a `generate`, `remote_state`, or other Terragrunt setting. When such a unit fails after
+  its static check, it shows one withheld line, like any unit. An
   output that its dependency does not mark sensitive is passed as it is: whether a value is a
   secret is that workspace's choice, and an output derived from a secret but not marked
   sensitive is shown like any other value. `can()` and `try()` in OpenTofu still show one
   bit each of a sensitive value ([security-model.md](security-model.md#residual-risks)).
 - **How to change it.** Not configurable. Declare the variable `sensitive = true` (and mark
   sensitive any output that uses it), or pass an output that is not sensitive.
+
+### A failed plan shows only its static errors
+
+- **Default.** A unit's errors come in two tiers. Before the runner loads any credential,
+  writes any state copy or credential file, or lets Terragrunt read a dependency's outputs, it
+  checks every unit as `tofu validate` would: a Terragrunt unit is prepared with dependency
+  outputs skipped and nothing the runner loaded in its environment, and what Terragrunt
+  generated is source-checked; `tofu init -backend=false` installs the modules (which are
+  source-checked) and the providers; `tofu validate -json` runs with no credential and no
+  state. Its errors (a typo, an unsupported argument, a reference to something undeclared,
+  `cidrhost("nope", 0)`) are shown in full, with file and line, and the unit is not planned.
+  Any failure after that shows one line for the unit and nothing else:
+  `unit "app": the plan failed after reading state and credentials; details are withheld
+  because they can contain secret values.`, followed by what you can do. No diagnostic is
+  shown, nor how many there were, nor any configuration a failed `generate` produced. Three
+  things are still shown: the runner's own words for a time limit or a cancellation, and
+  OpenTofu's "No value for required variable" for a plain OpenTofu root when it is the plan's
+  only error. While a unit plans, its progress says only that it is planning (and, every 15
+  seconds, for how long); the resource addresses, refresh count, and change counts of its plan
+  are held until the plan ends, and shown only for a unit that succeeded. A finding in code
+  Terragrunt prepared with the workspace's credentials or a dependency's outputs in reach
+  denies the run without listing the findings. Every operation works this way: plans, both
+  drift checks, and `generate`.
+- **Why.** One failed plan could return a whole secret. OpenTofu quotes the argument of a
+  failing function call even when it is sensitive (`cidrhost(random_password.db.result, 0)`
+  answers "invalid CIDR address:" and the password; `parseint`, `lookup`, `timeadd`,
+  `uuidv5`, and the other CIDR and time functions do the same, `jsondecode`, `urldecode`, and
+  `formatdate` show a character or two, and `substr()` first gets past exact-value scrubbing).
+  Providers echo their arguments, and Terragrunt quotes the values of an expression it fails
+  to evaluate. A condition's message is fixed, but which conditions fail is not: 992
+  preconditions of the form `substr(password, i, 1) != "c"` returned all 16 characters of a
+  password in one plan, and so did postconditions, output preconditions, and variable
+  validation in a child module. The progress a plan streams said the same: which resources
+  were planned before it failed, which were refreshed (a resource that depends on a failed one
+  is not), and the change counts. A plan that failed has no plan data, so the scrubber knew
+  only the secrets the runner loaded. Validate needs none of what makes those errors secret:
+  it treats every input variable as unknown, reads no state, and configures no provider, and
+  it runs before any of it exists in the run. The alternatives were rejected. A source rule
+  over functions that can fail and over conditions refused about 7% of this repository's own
+  condition lines, and still would not cover providers or Terragrunt. Structured diagnostics
+  without their text still show which sites failed. Scrubbing harder misses substrings,
+  transformations, and which-condition channels. Rate limits bound nothing when one plan is
+  enough.
+- **Cost or risk.** Errors that only a plan can find are opaque to the caller: a 403 or other
+  refusal from the cloud, a provider's error about live data, a precondition or a check that
+  fails on real values, a function given a value from state that it cannot use, a Terragrunt
+  input that fails on a real dependency output. The developer sees which unit failed and that it got past
+  `validate`, and nothing else. A failed `generate` returns no configuration, though OpenTofu
+  wrote one: which imports were generated before the plan failed could be chosen by a secret.
+  The full text is kept nowhere: the runner does not log tool output (it would put secrets in
+  the logs), so a platform admin who needs it runs the same plan with the workspace's access
+  (the workspace's read identity and its credentials). Each unit also costs an `init` without
+  a backend and a `validate` (a few seconds; more for a provider with a large schema, which
+  `validate` loads), and a Terragrunt unit one more preparation. A Terragrunt unit that reads
+  its dependencies' outputs from state but has `mock_outputs` not allowed for `plan` fails its
+  static check, where Terragrunt refuses to use them: allow them for `plan` (or remove them). Modules are
+  downloaded by the `init` without a backend, which has no credential either. Progress no
+  longer shows resource addresses while a plan runs, only when it has ended. What is left is
+  recorded in [security-model.md](security-model.md#residual-risks): one bit per unit per run
+  (whether it failed), `can()` and `try()` on a plan that succeeds, and timing.
+- **How to change it.** Not configurable. To see why a plan failed after `validate`, ask a
+  platform admin to run it with the workspace's access, or reproduce the failure with your
+  own access to an equivalent state.
 
 ### The source check never relies on where the bundle is
 

@@ -118,11 +118,12 @@ uploading 15 of 15 files (3099 bytes compressed)
 run 01m8asm6kq1cjp0z6bww9qdw09 started in workspace payments-dev (attach with: iac attach 01m8asm6kq1cjp0z6bww9qdw09)
 run accepted; waiting for the runner to start (a cold start can take a minute or two)
 [live/app] starting
-[live/app] refreshed 1 resources
+[live/app] checking the code (tofu validate, with no credentials)
+[live/app] planning
+[live/app] refreshed 2 resources
 [live/app] terraform_data.legacy will delete
 [live/app] terraform_data.db will update
 [live/app] 0 to add, 1 to change, 1 to destroy, 0 to import
-[live/app] refreshed 2 resources
 [live/app] done (exit code 2)
 
 === plan: live/app ===
@@ -159,8 +160,11 @@ Your run ID will differ. What each part shows:
   the repository's infrastructure files as a bundle. Run the plan again and it uploads
   nothing, because the server already has every file.
 - **The `[live/app]` lines** are progress from the runner: resource addresses and counts
-  only, never values. The line about a cold start is printed on every run; on the harness the
-  runner starts at once, on a cloud host it takes about a minute.
+  only, never values. First the runner checks the code with `tofu validate`, before it loads
+  any credential or reads any state; then it plans. The resource lines arrive when the plan
+  has ended, and only for a plan that succeeded: while it runs you see `planning` (every 15
+  seconds, with the time so far). The line about a cold start is printed on every run; on the
+  harness the runner starts at once, on a cloud host it takes about a minute.
 - **`(sensitive value)` and `[REDACTED]`**. The state holds a database password, and a second
   copy of it encoded as base64 in `terraform_data.legacy`, which OpenTofu does not know is
   secret. The first is hidden because OpenTofu marks it sensitive. The second is hidden
@@ -299,6 +303,72 @@ IAC_TOKEN=entra:dev-bob $REPO/bin/iac status <run id>
 ```
 
 The answer is `not_found`: a run is visible only to the caller who started it and to admins.
+
+**A plan that fails.** An error the code shows on its own is shown in full. Give a function
+an argument it cannot use:
+
+```bash
+cd /tmp/sample-estate/live/new
+cat >> main.tf <<'EOF'
+
+output "first" {
+  value = cidrhost("not-a-network", 0)
+}
+EOF
+$REPO/bin/iac plan; echo "exit code $?"
+```
+
+```text
+...
+[live/new] starting
+[live/new] checking the code (tofu validate, with no credentials)
+[live/new] done (exit code 1)
+
+=== plan: live/new ===
+Error: Error in function call
+
+  on main.tf line 15, in output "first":
+Call to function "cidrhost" failed: invalid CIDR expression: invalid CIDR address: not-a-network.
+...
+exit code 1
+```
+
+The runner found it with `tofu validate`, before it loaded any credential or read any state,
+so nothing secret can be in the message, and the unit was not planned. Now give the same
+function the database password, which the runner loads as a credential:
+
+```bash
+git checkout main.tf
+cd ../app
+cat >> main.tf <<'EOF'
+
+output "first" {
+  value     = cidrhost(var.db_password, 0)
+  sensitive = true
+}
+EOF
+$REPO/bin/iac plan; echo "exit code $?"
+git checkout main.tf
+```
+
+```text
+...
+[live/app] planning
+[live/app] done (exit code 1)
+
+=== plan: live/app ===
+unit "live/app": the plan failed after reading state and credentials; details are withheld because they can contain secret values.
+...
+exit code 1
+```
+
+OpenTofu's message would have been "invalid CIDR address:" followed by the password. Once a
+plan can read state and credentials, any error it ends with can carry a secret like this, or
+spell one through which of many conditions failed, so the runner shows this one line instead,
+and none of the plan's progress. Fix what `validate` reports first; for an error that only the
+plan finds (a refused cloud call, a condition on live values), ask a platform admin, who can
+run the plan with the workspace's access
+([decisions.md](decisions.md#a-failed-plan-shows-only-its-static-errors)).
 
 ## 5. Try the other operations
 

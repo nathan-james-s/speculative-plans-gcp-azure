@@ -48,12 +48,12 @@ import (
 //
 // Two more layers stand behind that. Every value of a sensitive output joins
 // the scrub set as soon as the runner sees it, so an exact copy, or a common
-// encoding of one, is scrubbed wherever it appears. And Terragrunt's own error
-// text, for a unit that read a sensitive output, is withheld: when Terragrunt
-// fails to evaluate an expression it quotes the value of every reference in
-// it ("dependency.db.outputs.password as ..."), and its function errors quote
-// transformed values, which no scrubber recognises. OpenTofu's own
-// diagnostics, which know what is sensitive, are kept.
+// encoding of one, is scrubbed wherever it appears. And no error text of a
+// unit that reads real dependency outputs is shown at all (failure.go): when
+// Terragrunt fails to evaluate an expression it quotes the value of every
+// reference in it ("dependency.db.outputs.password as ..."), and function
+// errors, OpenTofu's included, quote transformed values, which no scrubber
+// recognises.
 
 // captureDirName is the per-unit directory where the stand-ins keep the
 // result of each `output` command.
@@ -476,16 +476,9 @@ func readModuleFiles(dir string) (map[string][]byte, error) {
 	return files, nil
 }
 
-// withheldToolText replaces Terragrunt's error text for a unit that read a
-// sensitive dependency output.
-func withheldToolText(unit string) string {
-	return fmt.Sprintf("Unit %q reads sensitive outputs of its dependencies, and the error text of the tools quotes the values an expression used, "+
-		"which redaction can't recognise once transformed, so it is withheld. Run the unit with Terragrunt yourself to see it.", unit)
-}
-
 // afterUnit finishes a unit's result: it reads the outputs Terragrunt read
-// for the unit's last commands, and withholds tool error text for a unit that
-// read a sensitive one.
+// for the unit's last commands (their sensitive values join the scrub set),
+// and checks the plan's variable declarations against them.
 func (p *pipeline) afterUnit(u *unitRun, r unitResult) unitResult {
 	if !u.unit.Terragrunt || r.denied != nil {
 		return r
@@ -496,10 +489,6 @@ func (p *pipeline) afterUnit(u *unitRun, r unitResult) unitResult {
 	}
 	if s := p.readCaptures(u, physRoot); s != nil {
 		return unitResult{exitCode: model.ExitError, denied: s}
-	}
-	if r.exitCode == model.ExitError && r.toolText && u.readsSensitive {
-		r.errText = withheldToolText(u.unit.Dir)
-		r.toolText = false
 	}
 	if r.planJSON != nil {
 		if s := p.checkPlannedVariables(u, physRoot, r.planJSON); s != nil {

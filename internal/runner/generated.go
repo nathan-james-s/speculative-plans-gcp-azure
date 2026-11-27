@@ -398,9 +398,12 @@ func (p *pipeline) checkGenerated(ctx context.Context, u *unitRun) (unitResult, 
 		return p.generatedUnlocatable(u, err)
 	}
 	if len(findings) > 0 {
-		return unitResult{exitCode: model.ExitError, denied: findingsDenial(fmt.Sprintf(
-			"The source check denied the code prepared for unit %q, including the files Terragrunt generated (%d finding(s)); nothing of it was initialised or planned:",
-			u.unit.Dir, len(findings)), findings)}, true
+		// The same unit, prepared without credentials or dependency outputs,
+		// passed its static check (static.go): what differs comes from them,
+		// and a finding can quote it.
+		return unitResult{exitCode: model.ExitError, denied: withheldFindings(fmt.Sprintf(
+			"The source check denied the code Terragrunt prepared for unit %q with the workspace's credentials and its dependencies' outputs in reach; nothing of it was initialised or planned. "+
+				"The same unit prepared without them passed, so look for generated code that changes when a credential (get_env) or a dependency's output is set.", u.unit.Dir))}, true
 	}
 	if s := p.checkDependencyDownloads(); s != nil {
 		return unitResult{exitCode: model.ExitError, denied: s}, true
@@ -601,8 +604,8 @@ func (p *pipeline) allowDependencyDirs(physRoot string, dirs []string, snaps str
 				return denied(apierr.CheckSourcePolicy, fmt.Sprintf("The code prepared for dependency %q could not be checked, so the run is denied.", t))
 			}
 			if len(found) > 0 {
-				return findingsDenial(fmt.Sprintf("The source check denied the code Terragrunt prepared to read the outputs of %s, including the files it generated (%d finding(s)); OpenTofu was not started there and nothing was planned:",
-					quoteList([]string{t}), len(found)), found)
+				return withheldFindings(fmt.Sprintf("The source check denied the code Terragrunt prepared, with the workspace's credentials in reach, to read the outputs of %s; OpenTofu was not started there and nothing was planned.",
+					quoteList([]string{t})))
 			}
 			// The rules check the backend's arguments; which state it names
 			// must be the dependency's approved location (backend.go).
@@ -651,8 +654,8 @@ func (p *pipeline) allowDependencyDirs(physRoot string, dirs []string, snaps str
 		}
 	}
 	if len(findings) > 0 {
-		return findingsDenial(fmt.Sprintf("The source check denied the code Terragrunt prepared to read the outputs of %s, including the files it generated (%d finding(s)); OpenTofu was not started there and nothing was planned:",
-			quoteList(who), len(findings)), findings)
+		return withheldFindings(fmt.Sprintf("The source check denied the code Terragrunt prepared, with the workspace's credentials in reach, to read the outputs of %s; OpenTofu was not started there and nothing was planned.",
+			quoteList(who)))
 	}
 	if p.allowed == nil {
 		p.allowed = map[string]bool{}
@@ -1034,6 +1037,15 @@ func formatFinding(loc string, f apierr.Finding) string {
 		loc = fmt.Sprintf("%s:%d", loc, f.Line)
 	}
 	return fmt.Sprintf("%s: %s: %s", loc, f.Rule, f.Message)
+}
+
+// withheldFindings denies the run with source_policy for findings in code
+// Terragrunt prepared with credentials or dependency outputs in reach. The
+// findings, and their number, are not shown: generated code can hold a value
+// read from either, and a finding can quote it, or be there because of it
+// (failure.go).
+func withheldFindings(msg string) *stop {
+	return denied(apierr.CheckSourcePolicy, msg+" The findings are withheld because they can quote secret values; a platform admin can run the same check with the workspace's access.")
 }
 
 // findingsDenial denies the run with source_policy, listing findings under

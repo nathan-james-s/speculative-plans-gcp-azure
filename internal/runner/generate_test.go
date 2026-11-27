@@ -183,7 +183,7 @@ func TestGenerateReturnsProcessedRedactedConfig(t *testing.T) {
 	}
 	for _, c := range f.proc.commands() {
 		switch sub(c) {
-		case "render", "init", "show", "providers":
+		case "render", "init", "show", "providers", "validate", "prepare-static":
 		case "plan":
 			for _, want := range []string{"-lock=false", "-input=false", "-detailed-exitcode"} {
 				if !slices.Contains(c.Args, want) {
@@ -261,8 +261,10 @@ func TestGenerateWithNothingToGenerate(t *testing.T) {
 }
 
 // OpenTofu writes the file and then fails the plan when the generated
-// configuration is invalid; the configuration still comes back, redacted, with
-// the errors.
+// configuration is invalid. Like any failure once state is in reach, the unit
+// shows the withheld line only: not the errors, and not the configuration,
+// since which imports were generated before the plan failed can be chosen by
+// a secret (failure.go).
 func TestGeneratePlanFailsAfterGenerating(t *testing.T) {
 	f, _ := generateFixture(t, generatedWithSecrets)
 	f.proc.planExit = 1
@@ -271,10 +273,10 @@ func TestGeneratePlanFailsAfterGenerating(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.assertStatusLast(model.RunOutcome{Status: model.StatusFailed, ExitCode: intp(model.ExitError)})
-	if gen := generatedOf(f); !strings.Contains(gen, "var.example_vm_vm_admin_password") {
-		t.Errorf("generated configuration not returned:\n%s", gen)
+	if n := len(f.chunksOf(model.ChunkGenerated)); n != 0 {
+		t.Errorf("%d generated chunks for a failed unit:\n%s", n, generatedOf(f))
 	}
-	if text := planTextOf(f); !strings.Contains(text, "Conflicting configuration arguments") || !strings.Contains(text, "fix the generated configuration") {
+	if text := planTextOf(f); text != FailedText("app") {
 		t.Errorf("plan text:\n%s", text)
 	}
 	assertNoPlanted(t, f)
@@ -287,7 +289,9 @@ func TestGeneratePlanFailsAfterGenerating(t *testing.T) {
 
 // What the runner refuses to return: a file that isn't a regular file (a link
 // planted to make the runner read something else), a file that doesn't parse,
-// and a file whose provider schemas can't be read.
+// and a file whose provider schemas can't be read. The unit fails, and like
+// any failure once state is in reach shows only the withheld line: the reason
+// is not shown either (note is the reason, which the runner logs).
 func TestGenerateFailsClosed(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -331,8 +335,8 @@ func TestGenerateFailsClosed(t *testing.T) {
 					t.Errorf("chunk carries the file's content: %s", c.Body)
 				}
 			}
-			if !strings.Contains(planTextOf(f), tc.note) {
-				t.Errorf("plan text lacks %q:\n%s", tc.note, planTextOf(f))
+			if text := planTextOf(f); text != FailedText("app") || strings.Contains(text, tc.note) {
+				t.Errorf("plan text, want the withheld line (not %q):\n%s", tc.note, text)
 			}
 		})
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"log/slog"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -71,6 +72,13 @@ func TestDependencyReadsRealOutputsOnlyWhenEveryTargetIsReadable(t *testing.T) {
 		t.Fatalf("outcome = %+v; trace %v", got, f.tr.all())
 	}
 	args, envs := terragruntRuns(f)
+	// The static tier's preparation (static.go) first: dependency outputs
+	// skipped, and no credential in reach.
+	if len(args) == 0 || !strings.HasPrefix(filepath.Base(envs[0]["TG_TF_PATH"]), staticShimName) ||
+		!slices.Contains(args[0], "--no-dependency-outputs") || envs[0]["TF_VAR_db_password"] != "" || envs[0]["TF_VAR_api_token"] != "" {
+		t.Fatalf("terragrunt runs: %v", args)
+	}
+	args, envs = args[1:], envs[1:]
 	// Preparation (generated.go), then init, plan, show, providers schema.
 	if len(args) != 5 {
 		t.Fatalf("terragrunt runs: %v", args)
@@ -246,7 +254,7 @@ func TestGateLogging(t *testing.T) {
 			t.Fatalf("outcome = %+v, %v", got, err)
 		}
 		want := []string{"prepare:passed", "plan_policy:passed", "request:passed", "bundle:passed", "source_check:passed", "working_copy:passed",
-			"location_rule:passed", "dependencies:passed", "credentials:passed", "state:passed", "plan:passed"}
+			"location_rule:passed", "dependencies:passed", "static_check:passed", "credentials:passed", "state:passed", "plan:passed"}
 		if got := loggedGates(t, logs.String()); !slices.Equal(got, want) {
 			t.Errorf("gates logged:\n%v\nwant\n%v", got, want)
 		}

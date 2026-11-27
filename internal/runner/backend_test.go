@@ -417,7 +417,8 @@ locals {
 	for _, c := range rec.cmds {
 		switch sub(c) {
 		case "init":
-			if !preparing(c) {
+			// The static tier's init configures no backend (static.go).
+			if !preparing(c) && !isStatic(c) {
 				inits++
 			}
 		case "plan", "show", "output", "providers":
@@ -515,6 +516,8 @@ type guardTamper struct {
 	record []byte
 	mu     sync.Mutex
 	guard  []string
+	// planErr is what the plan wrote to stderr, which the run withholds.
+	planErr string
 }
 
 func (g *guardTamper) Run(ctx context.Context, c Cmd) (ProcResult, error) {
@@ -531,7 +534,13 @@ func (g *guardTamper) Run(ctx context.Context, c Cmd) (ProcResult, error) {
 			}
 		}
 	}
-	return g.inner.Run(ctx, c)
+	res, err := g.inner.Run(ctx, c)
+	if sub(c) == "plan" {
+		g.mu.Lock()
+		g.planErr += string(res.Stderr)
+		g.mu.Unlock()
+	}
+	return res, err
 }
 
 // With the real tools: a unit that reads a same-workspace dependency's real
@@ -562,7 +571,12 @@ inputs = { subnet_id = dependency.network.outputs.subnet_id }
 	if r.outcome.Status != model.StatusFailed {
 		t.Fatalf("outcome %+v", r.outcome)
 	}
-	if txt := r.text("live/api"); strings.Contains(txt, realSubnet) || !strings.Contains(txt, "not the one the runner verified") {
+	// The guard's refusal is the plan's error, which, like any error once
+	// state is in reach, the caller sees only as the withheld line.
+	if !strings.Contains(tamper.planErr, "not the one the runner verified") {
+		t.Errorf("the plan did not fail on the guard's refusal; its stderr:\n%s", tamper.planErr)
+	}
+	if txt := r.text("live/api"); strings.Contains(txt, realSubnet) || txt != FailedText("live/api") {
 		t.Errorf("plan text:\n%s", txt)
 	}
 	if len(tamper.guard) == 0 || !strings.HasPrefix(filepath.Base(tamper.guard[0]), runGuardName) {

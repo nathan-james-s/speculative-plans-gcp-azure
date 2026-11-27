@@ -136,6 +136,12 @@ providers.
   conformance attack (`TestDependencySensitiveOutputIsNotShown`) has not run on a deployment,
   where Terragrunt reads outputs from real backends and, with a `remote_state` that generates
   the dependency's backend, in temporary directories.
+- **A failed plan shows only its static errors** (`tofu validate` before any credential or
+  state is in reach; one withheld line for a failure after it; the plan's progress held until
+  it succeeds): tested with the real tools in the local harness; the conformance attack
+  (`TestFailedPlanShowsNoSecret`) has not run on a deployment, so neither the extra `init`
+  and `validate` per unit nor their time against real providers' schemas has been measured
+  there.
 - **A retention pass that actually deletes old records.** The deletion is covered by the
   record store's tests against the live stores and by the local harness, but no pass on a
   real deployment has had anything old enough to delete. On GCP, the scheduler alone

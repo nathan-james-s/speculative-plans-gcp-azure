@@ -264,8 +264,9 @@ func checkTofuCalls(t *testing.T, calls []tofuCall) {
 			// TF_CLI_ARGS_init is added to init's own arguments by OpenTofu.
 			effective = append(append([]string{}, c.args...), c.initArgs...)
 		case "plan":
-		case "show", "providers", "output", "version", "-version", "--version":
-			// Read-only, and they take no lock.
+		case "show", "providers", "output", "validate", "version", "-version", "--version":
+			// Read-only, and they take no lock. validate is the static
+			// tier's (static.go): it reads no state at all.
 			continue
 		default:
 			// apply, destroy, refresh, import, state, taint, force-unlock,
