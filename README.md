@@ -123,7 +123,8 @@ Diagrams: [architecture](docs/diagrams/architecture.md),
   -input=false`, so a plan never waits for, takes, or breaks the lock your apply uses.
 - **Callers never see state or secrets.** Callers hold only an API token, with no role on
   state, secret stores, queues, or platform storage. Raw tool output is never streamed, and
-  every returned byte passes three redaction layers.
+  every returned byte passes three redaction layers. Code that would show a secret through
+  what redaction cannot hide, such as a `count` computed from one, is refused before it runs.
 - **Submitted code is untrusted.** A fail-closed allowlist check runs before any Terragrunt or
   OpenTofu command. Providers come only from a mirror inside the runner image. A workspace
   named by a caller is only a claim; the runner checks the real state location.

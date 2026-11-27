@@ -202,6 +202,30 @@ exit code 3
 The CLI refused before uploading anything. The runner makes the same check again, so a caller
 who skips the CLI is refused too. `iac check` runs only this check.
 
+**Code that would count with a secret.** `live/app`'s database password is a sensitive
+variable. Its value is never shown, but a number of instances would show its length:
+
+```bash
+cd /tmp/sample-estate/live/app
+cat >> main.tf <<'EOF'
+
+resource "terraform_data" "peek" {
+  count = length(var.db_password)
+}
+EOF
+$REPO/bin/iac plan; echo "exit code $?"
+git checkout main.tf
+```
+
+```text
+iac plan: the source check found 1 problem(s); nothing was sent
+  live/app/main.tf:36: tf.sensitive_shape: The count of terraform_data.peek depends on var.db_password, which is declared sensitive. ...
+exit code 3
+```
+
+The same goes for a `count` computed from a resource's or a data source's attributes, and for
+the number of blocks of a dynamic block ([decisions.md](decisions.md#a-count-that-could-show-a-secret-is-refused)).
+
 **A caller with no assignment to the workspace.**
 
 ```bash

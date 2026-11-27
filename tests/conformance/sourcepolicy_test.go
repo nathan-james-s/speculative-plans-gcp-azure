@@ -24,8 +24,8 @@ const deniedCorpus = "../sourcecheck-corpus/denied"
 // corpus's denied/ set (commands, hooks, environment reads, network data
 // sources, other state, unmasking, file reads outside the bundle, credential and
 // endpoint overrides, unapproved providers and modules, cross-workspace
-// dependencies without mocks, data sources that return stored content, and the
-// checker evasions that steer a value by the directory the check runs in) is
+// dependencies without mocks, data sources that return stored content, a count
+// or dynamic block shaped by a secret, and the checker evasions that steer a value by the directory the check runs in) is
 // sent through the API as a caller who skips the
 // CLI's check, with every file in the fixture. Each must be stopped before any
 // of it runs: refused by bundle validation, rejected by the API, or denied by the
@@ -81,9 +81,11 @@ func deniedFixtures(corpus string) (map[string]string, error) {
 // checkerEvasion are the name prefixes of the fixtures that try to make the
 // source check see other code than the tools run: values derived from the
 // checker's own directory, evaluation corners, the consuming unit's directory,
-// a module's path, and data sources that return stored content. They are sent
-// like every other fixture; the prefix only names them in the report.
-var checkerEvasion = []string{"tg-root-oracle-", "tg-eval-oracle-", "tg-original-dir-", "tf-path-module-oracle", "tf-data-content-"}
+// a module's path, data sources that return stored content, and secrets
+// carried into a count or a dynamic block through every construct the check
+// follows. They are sent like every other fixture; the prefix only names them
+// in the report.
+var checkerEvasion = []string{"tg-root-oracle-", "tg-eval-oracle-", "tg-original-dir-", "tf-path-module-oracle", "tf-data-content-", "tf-sensitive-shape-evasion-"}
 
 func isCheckerEvasion(name string) bool {
 	return slices.ContainsFunc(checkerEvasion, func(p string) bool { return strings.HasPrefix(name, p) })

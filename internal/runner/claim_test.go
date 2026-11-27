@@ -67,10 +67,13 @@ func (s *spyBlobs) calls() (puts, gets []string) {
 	return append([]string(nil), s.puts...), append([]string(nil), s.gets...)
 }
 
+// newClaimer returns a claimer whose clock stands still and whose waits take
+// no time: its retries end once the waits add up to ClaimDeadline.
 func newClaimer(blobs iface.BlobStore, executor model.Executor, nonce string) *Claimer {
 	return &Claimer{Blobs: blobs, Workspace: "payments-dev", Executor: executor, Nonce: nonce, Instance: "i-" + nonce,
 		StartedAt: time.Date(2026, 11, 22, 10, 0, 0, 0, time.UTC), Fresh: executor == model.ExecutorWarm,
-		Now: func() time.Time { return time.Date(2026, 11, 22, 10, 0, 5, 0, time.UTC) }}
+		Now:   func() time.Time { return time.Date(2026, 11, 22, 10, 0, 5, 0, time.UTC) },
+		Sleep: func(ctx context.Context, _ time.Duration) error { return ctx.Err() }}
 }
 
 func TestClaimIsCreatedOnce(t *testing.T) {
@@ -250,13 +253,13 @@ func TestClaimThatLandedButErroredIsOwned(t *testing.T) {
 // with another nonce, deletes the message, and runs nothing).
 func TestClaimHeldOwnsAClaimThatLandedOnTheLastAttempt(t *testing.T) {
 	ctx := context.Background()
-	blobs := &landedButErrored{BlobStore: memory.NewBlobStore(), landOn: claimAttempts}
+	blobs := &landedButErrored{BlobStore: memory.NewBlobStore(), landOn: 3}
 	deletes := 0
 	del := func(context.Context) error { deletes++; return nil }
 	if err := ClaimHeld(ctx, newClaimer(blobs, model.ExecutorJob, "first"), claimRunID, del, time.Millisecond, nil); err != nil {
 		t.Fatalf("err = %v, want the run owned", err)
 	}
-	if deletes != 1 || blobs.tries != claimAttempts {
+	if deletes != 1 || blobs.tries != 3 {
 		t.Errorf("%d deletes, %d tries", deletes, blobs.tries)
 	}
 	if held, err := ReadClaim(ctx, blobs, "payments-dev", claimRunID); err != nil || held.Nonce != "first" {
@@ -302,12 +305,16 @@ func TestClaimHeld(t *testing.T) {
 			t.Fatalf("err %v, %d deletes, %d tries", err, deletes, f.tries)
 		}
 	})
-	t.Run("unknown after every try", func(t *testing.T) {
-		f := &flakyPuts{BlobStore: memory.NewBlobStore(), n: 100}
+	t.Run("unknown until the deadline", func(t *testing.T) {
+		f := &flakyPuts{BlobStore: memory.NewBlobStore(), n: 1 << 20}
 		deletes := 0
-		err := ClaimHeld(ctx, newClaimer(f, model.ExecutorJob, "j"), claimRunID, deleter(&deletes, nil), time.Millisecond, nil)
-		if !errors.Is(err, ErrRunLeft) || errors.Is(err, ErrClaimTaken) || deletes != 0 || f.tries != claimAttempts {
-			t.Fatalf("err %v, %d deletes, %d tries: the message must be left", err, deletes, f.tries)
+		c, waits := withWaits(newClaimer(f, model.ExecutorJob, "j"))
+		err := ClaimHeld(ctx, c, claimRunID, deleter(&deletes, nil), time.Millisecond, nil)
+		if !errors.Is(err, ErrRunLeft) || errors.Is(err, ErrClaimTaken) || deletes != 0 {
+			t.Fatalf("err %v, %d deletes: the message must be left", err, deletes)
+		}
+		if total(*waits) != ClaimDeadline || (*waits)[0] != time.Millisecond || f.tries != len(*waits)+1 {
+			t.Errorf("%d tries, waits %v: want retries from the given wait until %s", f.tries, *waits, ClaimDeadline)
 		}
 	})
 	t.Run("no delete", func(t *testing.T) {
@@ -390,5 +397,319 @@ func TestClaimBodyFields(t *testing.T) {
 	}
 	if _, ok := m["fresh"]; ok || !bytes.Contains(data, []byte(`"executor":"job"`)) {
 		t.Errorf("job claim %s", data)
+	}
+}
+
+// withWaits makes c's waits take no time and records them.
+func withWaits(c *Claimer) (*Claimer, *[]time.Duration) {
+	var mu sync.Mutex
+	waits := &[]time.Duration{}
+	c.Sleep = func(ctx context.Context, d time.Duration) error {
+		mu.Lock()
+		defer mu.Unlock()
+		*waits = append(*waits, d)
+		return ctx.Err()
+	}
+	return c, waits
+}
+
+func total(ds []time.Duration) time.Duration {
+	var t time.Duration
+	for _, d := range ds {
+		t += d
+	}
+	return t
+}
+
+// flakyGets fails the next fails reads of a claim, then reads.
+type flakyGets struct {
+	iface.BlobStore
+	mu    sync.Mutex
+	fails int
+	gets  int
+}
+
+func (f *flakyGets) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+	f.mu.Lock()
+	f.gets++
+	fail := f.fails > 0
+	if fail {
+		f.fails--
+	}
+	f.mu.Unlock()
+	if fail {
+		return nil, errors.New("storage unavailable")
+	}
+	return f.BlobStore.Get(ctx, key)
+}
+
+// The create landed but reported an error, and the claim can't be read back
+// the first k times: the retries find this process's own claim, so the run is
+// its own, and a second runner then finds it taken. Giving up at the first
+// unreadable read-back, as before, would lose the run.
+func TestClaimUnreadableThenReadableIsOwned(t *testing.T) {
+	ctx := context.Background()
+	for _, k := range []int{1, 3, 6} {
+		landed := &landedButErrored{BlobStore: memory.NewBlobStore(), landOn: 1}
+		blobs := &flakyGets{BlobStore: landed, fails: k}
+		c, waits := withWaits(newClaimer(blobs, model.ExecutorJob, "mine"))
+		if err := c.Claim(ctx, claimRunID); err != nil {
+			t.Fatalf("k=%d: err = %v, want the run owned", k, err)
+		}
+		if landed.tries != k+1 || blobs.gets != k+1 || len(*waits) != k {
+			t.Errorf("k=%d: %d creates, %d reads, waits %v", k, landed.tries, blobs.gets, *waits)
+		}
+		// The waits start at one second and double, within the deadline.
+		want := time.Second
+		for _, d := range *waits {
+			if d != want {
+				t.Errorf("k=%d: waits %v", k, *waits)
+				break
+			}
+			want = min(2*want, claimMaxWait)
+		}
+		if err := newClaimer(landed.BlobStore, model.ExecutorWarm, "theirs").Claim(ctx, claimRunID); !errors.Is(err, ErrClaimTaken) {
+			t.Errorf("k=%d: a second runner: err = %v, want ErrClaimTaken", k, err)
+		}
+	}
+}
+
+// A claim that can't be read back until past the deadline is unknown: not
+// owned (an unreadable claim is never this process's), and not taken either.
+func TestClaimUnreadablePastTheDeadlineIsUnknown(t *testing.T) {
+	ctx := context.Background()
+	landed := &landedButErrored{BlobStore: memory.NewBlobStore(), landOn: 1}
+	blobs := &flakyGets{BlobStore: landed, fails: 1 << 20}
+	c, waits := withWaits(newClaimer(blobs, model.ExecutorJob, "mine"))
+	err := c.Claim(ctx, claimRunID)
+	if err == nil || errors.Is(err, ErrClaimTaken) {
+		t.Fatalf("err = %v, want an unknown state", err)
+	}
+	if total(*waits) != ClaimDeadline || landed.tries != len(*waits)+1 {
+		t.Errorf("%d creates, waits %v adding up to %s, want retries until %s", landed.tries, *waits, total(*waits), ClaimDeadline)
+	}
+	for _, d := range *waits {
+		if d > claimMaxWait {
+			t.Errorf("a wait of %s", d)
+		}
+	}
+
+	// The deadline is the clock's when storage calls themselves are slow: here
+	// each read takes 50 seconds, so the third attempt is the last.
+	now := time.Date(2026, 11, 22, 10, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	slow := &slowGets{BlobStore: &landedButErrored{BlobStore: memory.NewBlobStore(), landOn: 1}, advance: func() {
+		mu.Lock()
+		now = now.Add(50 * time.Second)
+		mu.Unlock()
+	}}
+	c, waits = withWaits(newClaimer(slow, model.ExecutorJob, "mine"))
+	c.Now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	if err := c.Claim(ctx, claimRunID); err == nil || errors.Is(err, ErrClaimTaken) {
+		t.Fatalf("slow reads: err = %v, want an unknown state", err)
+	}
+	if slow.gets != 3 || len(*waits) != 2 {
+		t.Errorf("slow reads: %d reads, waits %v, want 3 reads within %s", slow.gets, *waits, ClaimDeadline)
+	}
+}
+
+// slowGets advances the clock, then fails, on every read.
+type slowGets struct {
+	iface.BlobStore
+	advance func()
+	gets    int
+}
+
+func (s *slowGets) Get(context.Context, string) (io.ReadCloser, error) {
+	s.gets++
+	s.advance()
+	return nil, errors.New("timeout")
+}
+
+// lateCreate reports an error for the first create and writes nothing then,
+// as when a request is accepted but applied later; the write lands when the
+// next create arrives, which then finds the claim in place.
+type lateCreate struct {
+	iface.BlobStore
+	mu      sync.Mutex
+	pending []byte
+	tries   int
+}
+
+func (l *lateCreate) Put(ctx context.Context, key string, r io.Reader, ifAbsent bool) error {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	l.mu.Lock()
+	l.tries++
+	first, pending := l.tries == 1, l.pending
+	if first {
+		l.pending = data
+	}
+	l.mu.Unlock()
+	if first {
+		return errors.New("timeout")
+	}
+	if pending != nil {
+		if err := l.BlobStore.Put(ctx, key, bytes.NewReader(pending), true); err != nil {
+			return err
+		}
+	}
+	return l.BlobStore.Put(ctx, key, bytes.NewReader(data), ifAbsent)
+}
+
+// A create that lands after a read-back found nothing: the next attempt's
+// create reports that the claim exists, its read-back finds this process's
+// nonce, and the run is its own.
+func TestClaimThatLandsAfterANotFoundReadIsOwned(t *testing.T) {
+	ctx := context.Background()
+	blobs := &lateCreate{BlobStore: memory.NewBlobStore()}
+	spy := &spyBlobs{BlobStore: blobs}
+	if err := newClaimer(spy, model.ExecutorWarm, "mine").Claim(ctx, claimRunID); err != nil {
+		t.Fatalf("err = %v, want the run owned", err)
+	}
+	if puts, gets := spy.calls(); len(puts) != 2 || len(gets) != 2 {
+		t.Errorf("%d creates, %d reads, want 2 of each", len(puts), len(gets))
+	}
+	if held, err := ReadClaim(ctx, blobs, "payments-dev", claimRunID); err != nil || held.Nonce != "mine" {
+		t.Errorf("claim %+v, %v", held, err)
+	}
+}
+
+// Another runner's claim appears while this one retries (after a create that
+// wrote nothing and read-backs that failed or found nothing): the run is taken,
+// and the other runner's claim is unchanged.
+func TestClaimOfAnotherRunnerDuringRetriesIsTaken(t *testing.T) {
+	ctx := context.Background()
+	for name, getFails := range map[string]int{"read-backs find nothing": 0, "read-backs fail": 2} {
+		t.Run(name, func(t *testing.T) {
+			store := memory.NewBlobStore()
+			blobs := &flakyGets{BlobStore: &landedButErrored{BlobStore: store}, fails: getFails}
+			c := newClaimer(blobs, model.ExecutorJob, "mine")
+			sleeps := 0
+			c.Sleep = func(ctx context.Context, _ time.Duration) error {
+				sleeps++
+				if sleeps == 3 {
+					if err := newClaimer(store, model.ExecutorWarm, "theirs").Claim(ctx, claimRunID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return nil
+			}
+			if err := c.Claim(ctx, claimRunID); !errors.Is(err, ErrClaimTaken) {
+				t.Fatalf("err = %v, want ErrClaimTaken", err)
+			}
+			if sleeps != 3 {
+				t.Errorf("%d waits, want the retries to stop at the first read of the other claim", sleeps)
+			}
+			if held, err := ReadClaim(ctx, store, "payments-dev", claimRunID); err != nil || held.Nonce != "theirs" {
+				t.Errorf("claim %+v, %v", held, err)
+			}
+		})
+	}
+}
+
+// A runner stopped while it retries returns at once with the context's error:
+// not owned, not taken, and no create after the stop.
+func TestClaimCancelledMidRetry(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	landed := &landedButErrored{BlobStore: memory.NewBlobStore(), landOn: 1}
+	blobs := &flakyGets{BlobStore: landed, fails: 1 << 20}
+	c := newClaimer(blobs, model.ExecutorJob, "mine")
+	sleeps := 0
+	c.Sleep = func(ctx context.Context, _ time.Duration) error {
+		sleeps++
+		if sleeps == 2 {
+			cancel()
+		}
+		return ctx.Err()
+	}
+	err := c.Claim(ctx, claimRunID)
+	if err == nil || errors.Is(err, ErrClaimTaken) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want the context's error, not owned or taken", err)
+	}
+	if landed.tries != 2 || sleeps != 2 {
+		t.Errorf("%d creates, %d waits, want none after the stop", landed.tries, sleeps)
+	}
+	// The real wait ends with the context too.
+	c.Sleep, c.RetryWait = nil, time.Hour
+	short, stop := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer stop()
+	start := time.Now()
+	if err := c.Claim(short, claimRunID); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrClaimTaken) || time.Since(start) > 10*time.Second {
+		t.Fatalf("real wait: err = %v after %s", err, time.Since(start))
+	}
+}
+
+// The default wait is a real timer.
+func TestClaimRetriesWithARealTimer(t *testing.T) {
+	f := &flakyPuts{BlobStore: memory.NewBlobStore(), n: 2}
+	c := newClaimer(f, model.ExecutorJob, "mine")
+	c.Sleep, c.RetryWait = nil, time.Millisecond
+	if err := c.Claim(context.Background(), claimRunID); err != nil || f.tries != 3 {
+		t.Fatalf("err = %v, %d tries", err, f.tries)
+	}
+}
+
+// lossyStore is one runner's view of shared storage that loses answers: every
+// create is applied (if absent) and then reported as failed, and the first
+// fails reads of the claim fail.
+type lossyStore struct {
+	iface.BlobStore
+	mu    sync.Mutex
+	fails int
+}
+
+func (l *lossyStore) Put(ctx context.Context, key string, r io.Reader, ifAbsent bool) error {
+	_ = l.BlobStore.Put(ctx, key, r, ifAbsent)
+	return errors.New("connection reset")
+}
+
+func (l *lossyStore) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+	l.mu.Lock()
+	fail := l.fails > 0
+	if fail {
+		l.fails--
+	}
+	l.mu.Unlock()
+	if fail {
+		return nil, errors.New("storage unavailable")
+	}
+	return l.BlobStore.Get(ctx, key)
+}
+
+// Many runners race for one run, every create's answer is lost, and the claim
+// reads fail a different number of times for each: exactly one runner owns
+// the run, and every other finds it taken (FR-059: never executed twice).
+func TestClaimRaceWithLostAnswersAndFlakyReads(t *testing.T) {
+	ctx := context.Background()
+	shared := memory.NewBlobStore()
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	won, lost := 0, 0
+	for i := range 32 {
+		wg.Go(func() {
+			ex := model.ExecutorJob
+			if i%2 == 0 {
+				ex = model.ExecutorWarm
+			}
+			err := newClaimer(&lossyStore{BlobStore: shared, fails: i % 7}, ex, fmt.Sprintf("nonce-%02d", i)).Claim(ctx, claimRunID)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				won++
+			case errors.Is(err, ErrClaimTaken):
+				lost++
+			default:
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if won != 1 || lost != 31 {
+		t.Errorf("won %d, lost %d", won, lost)
 	}
 }

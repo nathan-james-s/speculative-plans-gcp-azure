@@ -759,8 +759,9 @@ func (s *Server) claimDedupe(ctx context.Context, run model.Run) (*model.Run, er
 	return nil, apierr.New(apierr.CheckRateLimit, "Busy", "An identical request is being started. Try again in a moment.")
 }
 
-// GetV1Runs lists the caller's runs, newest first. Admins may filter every run by
-// workspace or group.
+// GetV1Runs lists the caller's runs, newest first: those it sees
+// (authz.Caller.SeesRun), so none in a workspace it is no longer assigned to.
+// Admins may filter every run by workspace or group.
 func (s *Server) GetV1Runs(w http.ResponseWriter, r *http.Request, params gen.GetV1RunsParams) {
 	ctx := r.Context()
 	c := callerFrom(r)
@@ -799,7 +800,7 @@ func (s *Server) GetV1Runs(w http.ResponseWriter, r *http.Request, params gen.Ge
 				continue
 			}
 			run, err := s.currentRun(ctx, e.RunID)
-			if err != nil || run.Requester.Principal != c.Principal || !matches(run, wsFilter, groupFilter) {
+			if err != nil || run.Requester.Principal != c.Principal || !c.SeesRun(run) || !matches(run, wsFilter, groupFilter) {
 				continue
 			}
 			runs = append(runs, run)
@@ -825,7 +826,7 @@ func deref(p *string) string {
 	return *p
 }
 
-// GetV1RunsId returns a run's status to its requester or an admin.
+// GetV1RunsId returns a run's status to a caller that sees it (visibleRun).
 func (s *Server) GetV1RunsId(w http.ResponseWriter, r *http.Request, id string, _ gen.GetV1RunsIdParams) {
 	c := callerFrom(r)
 	if !s.requireAssignmentOrAdmin(w, r, c) {

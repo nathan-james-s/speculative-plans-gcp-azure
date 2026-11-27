@@ -40,6 +40,8 @@ type spyBlobs struct {
 	// before it reports putErr, as when a create succeeds and its answer is
 	// lost.
 	landOn int
+	// getFails makes the next that many reads of a claim fail.
+	getFails int
 }
 
 func (s *spyBlobs) Put(ctx context.Context, key string, r io.Reader, ifAbsent bool) error {
@@ -68,7 +70,14 @@ func (s *spyBlobs) Put(ctx context.Context, key string, r io.Reader, ifAbsent bo
 func (s *spyBlobs) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	s.mu.Lock()
 	s.gets = append(s.gets, key)
+	fail := strings.HasSuffix(key, "/out/claim") && s.getFails > 0
+	if fail {
+		s.getFails--
+	}
 	s.mu.Unlock()
+	if fail {
+		return nil, errors.New("storage unavailable")
+	}
 	return s.BlobStore.Get(ctx, key)
 }
 
@@ -128,6 +137,8 @@ type testProc struct {
 	fire      func()
 	stopped   bool
 	exits     []int
+	// slept is the total of the claim's waits, which take no time.
+	slept time.Duration
 }
 
 func newTestProc(t *testing.T, mode config.RunnerMode) *testProc {
@@ -197,6 +208,12 @@ func (p *testProc) process() process {
 			return model.RunOutcome{Status: model.StatusSucceeded}, err
 		},
 		hostname: func() (string, error) { return "host-1", nil },
+		claimSleep: func(ctx context.Context, d time.Duration) error {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			p.slept += d
+			return ctx.Err()
+		},
 		warm: warmProcess{
 			sources: map[config.HostKind]warmFactory{
 				config.HostMemory: func(context.Context, config.Runner) (warmSource, error) {
@@ -382,16 +399,14 @@ func TestWarmLeavesAHeldOfferWhenTheClaimFails(t *testing.T) {
 	p.blobs.putErr = errors.New("storage unavailable")
 	var acks atomic.Int32
 	p.offer(heldOffer(runA, &acks), heldOffer(runB, &acks))
-	proc := p.process()
-	proc.warm.claimRetry = time.Millisecond
-	if code := runWarm(context.Background(), cfg, proc); code != 1 {
+	if code := runWarm(context.Background(), cfg, p.process()); code != 1 {
 		t.Fatalf("exit %d, want 1", code)
 	}
 	if acks.Load() != 0 || len(p.executed) != 0 || p.blobs.readRunInput(runA) {
 		t.Fatalf("acks %d, executed %v: the offer must be left untouched", acks.Load(), p.executed)
 	}
-	if n := len(p.claims()); n != 3 {
-		t.Errorf("%d claim attempts, want 3", n)
+	if n := len(p.claims()); n < 2 || p.slept != runner.ClaimDeadline {
+		t.Errorf("%d claim attempts over %s, want retries until %s", n, p.slept, runner.ClaimDeadline)
 	}
 	if len(p.offers) != 1 {
 		t.Errorf("%d offers left, want 1: the instance must stop taking offers", len(p.offers))
@@ -710,7 +725,89 @@ func TestJobClaims(t *testing.T) {
 		if len(p.executed) != 0 || p.blobs.readRunInput(runA) {
 			t.Error("a run whose claim failed was executed")
 		}
+		if p.slept != runner.ClaimDeadline {
+			t.Errorf("gave up after %s, want %s", p.slept, runner.ClaimDeadline)
+		}
 	})
+}
+
+// The GCP job path (a run ID from the execution, nothing held): the create
+// landed but reported an error, and the claim can't be read back the first
+// few times. The job retries, finds its own claim, and executes the run; a
+// second execution of the same run (the warm instance, or a job started
+// again) finds it taken. The run is executed exactly once.
+func TestJobClaimSettledByRetriesIsExecutedOnce(t *testing.T) {
+	first := newTestProc(t, config.ModeJob)
+	first.env["SPECPLAN_RUN_ID"], first.env["SPECPLAN_RUN_CLAIM"] = runA, "true"
+	first.blobs.putErr, first.blobs.landOn, first.blobs.getFails = errors.New("connection reset"), 1, 3
+	if code := first.run(context.Background()); code != 0 || len(first.executed) != 1 {
+		t.Fatalf("exit %d executed %v: the job's own claim landed, so it must execute the run", code, first.executed)
+	}
+	if n := len(first.claims()); n != 4 || first.slept == 0 || first.slept >= runner.ClaimDeadline {
+		t.Errorf("%d claim attempts over %s, want 4 within the deadline", n, first.slept)
+	}
+	second := newTestProc(t, config.ModeJob)
+	second.env["SPECPLAN_RUN_ID"], second.env["SPECPLAN_RUN_CLAIM"] = runA, "true"
+	second.blobs = &spyBlobs{BlobStore: first.blobs.BlobStore}
+	if code := second.run(context.Background()); code != 0 || len(second.executed) != 0 || second.blobs.readRunInput(runA) {
+		t.Fatalf("second execution: exit %d executed %v", code, second.executed)
+	}
+	if total := len(first.executed) + len(second.executed); total != 1 {
+		t.Fatalf("executed %d times, want once", total)
+	}
+}
+
+// The same on the GCP job path when the claim stays unreadable past the
+// deadline: the state is unknown, so the job executes nothing and exits 1.
+func TestJobClaimUnreadablePastTheDeadlineIsNotExecuted(t *testing.T) {
+	p := newTestProc(t, config.ModeJob)
+	p.env["SPECPLAN_RUN_ID"], p.env["SPECPLAN_RUN_CLAIM"] = runA, "true"
+	p.blobs.putErr, p.blobs.landOn, p.blobs.getFails = errors.New("connection reset"), 1, 1<<20
+	if code := p.run(context.Background()); code != 1 || len(p.executed) != 0 || p.blobs.readRunInput(runA) {
+		t.Fatalf("exit %d executed %v: an unreadable claim is never this job's", code, p.executed)
+	}
+	if p.slept != runner.ClaimDeadline {
+		t.Errorf("gave up after %s, want %s", p.slept, runner.ClaimDeadline)
+	}
+}
+
+// The GCP warm path (an offer pulled and acknowledged, nothing held): a
+// landed-but-errored create and a claim that can't be read back the first few
+// times. The instance retries, finds its own claim, and executes the run; the
+// job started for the same run finds it taken. Exactly once.
+func TestWarmUnheldClaimSettledByRetriesIsExecutedOnce(t *testing.T) {
+	warm := newTestProc(t, config.ModeWarm)
+	warm.blobs.putErr, warm.blobs.landOn, warm.blobs.getFails = errors.New("connection reset"), 1, 3
+	warm.offer(runner.Offer{Workspace: ws, RunID: runA, Sent: time.Now()})
+	if code := warm.runFor(10 * time.Second); code != 0 || len(warm.executed) != 1 {
+		t.Fatalf("exit %d executed %v: the instance's own claim landed, so it must execute the run", code, warm.executed)
+	}
+	if c := warm.claimSeen[0]; c.Executor != model.ExecutorWarm || !c.Fresh {
+		t.Errorf("claim %+v", c)
+	}
+	job := newTestProc(t, config.ModeJob)
+	job.env["SPECPLAN_RUN_ID"], job.env["SPECPLAN_RUN_CLAIM"] = runA, "true"
+	job.blobs = &spyBlobs{BlobStore: warm.blobs.BlobStore}
+	if code := job.run(context.Background()); code != 0 || len(job.executed) != 0 || job.blobs.readRunInput(runA) {
+		t.Fatalf("job: exit %d executed %v", code, job.executed)
+	}
+	if total := len(warm.executed) + len(job.executed); total != 1 {
+		t.Fatalf("executed %d times, want once", total)
+	}
+}
+
+// On the GCP warm path a claim whose state stays unknown past the deadline is
+// not executed, and the instance keeps waiting, still clean.
+func TestWarmUnheldClaimUnknownPastTheDeadlineKeepsWaiting(t *testing.T) {
+	p := newTestProc(t, config.ModeWarm)
+	p.blobs.putErr, p.blobs.landOn, p.blobs.getFails = errors.New("connection reset"), 1, 1<<20
+	p.offer(runner.Offer{Workspace: ws, RunID: runA, Sent: time.Now()})
+	if code := p.runFor(500 * time.Millisecond); code != 0 || len(p.executed) != 0 || p.blobs.readRunInput(runA) || p.watchdog != 0 {
+		t.Fatalf("exit %d executed %v watchdog %s: an unreadable claim is never the instance's", code, p.executed, p.watchdog)
+	}
+	if p.slept != runner.ClaimDeadline {
+		t.Errorf("gave up after %s, want %s", p.slept, runner.ClaimDeadline)
+	}
 }
 
 // Local mode prints the run's chunks, never its claim.

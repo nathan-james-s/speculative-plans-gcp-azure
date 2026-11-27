@@ -50,6 +50,10 @@ type Options struct {
 	// MaxStream is how long one stream stays open before the server closes it and
 	// the client reconnects. Default 10 minutes.
 	MaxStream time.Duration
+	// AccessRecheck is how often an open event stream re-reads its caller's
+	// assignments, so a caller removed from the run's workspace stops getting
+	// output within this long. Default 30s.
+	AccessRecheck time.Duration
 	// TimeoutGrace is added to a workspace's run timeout before a run with no
 	// status chunk is marked timed_out. Default 5 minutes.
 	TimeoutGrace time.Duration
@@ -156,6 +160,9 @@ func NewServer(cfg config.API, host iface.Host, log *slog.Logger, opts Options) 
 	}
 	if opts.MaxStream == 0 {
 		opts.MaxStream = 10 * time.Minute
+	}
+	if opts.AccessRecheck <= 0 {
+		opts.AccessRecheck = 30 * time.Second
 	}
 	if opts.TimeoutGrace == 0 {
 		opts.TimeoutGrace = 5 * time.Minute

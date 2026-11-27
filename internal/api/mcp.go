@@ -39,10 +39,11 @@ import (
 //     can't carry many tool calls past the rate limit.
 //
 // Each tool calls the same code as its REST route with the authenticated caller,
-// so a tool can't see more than the route would: a run is visible only to its
-// requester and admins, a bundle only to the principal that uploaded it. No tool
-// takes file content: inputs are run IDs, digests, revisions, and names, and the
-// SDK refuses any property a tool's schema doesn't declare. API problems come
+// so a tool can't see more than the route would: a run is read only through
+// visibleRun (an admin, or its requester while assigned to its workspace), and a
+// bundle only by the principal that uploaded it. No tool takes file content:
+// inputs are run IDs, digests, revisions, and names, and the SDK refuses any
+// property a tool's schema doesn't declare. API problems come
 // back unchanged as tool errors, and every result carries the data notice.
 
 // mcpTools are the remote tool definitions, built once.

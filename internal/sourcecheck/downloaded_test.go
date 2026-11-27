@@ -241,3 +241,107 @@ func TestDownloadedTerragruntRootIsChecked(t *testing.T) {
 		t.Errorf("local root:%s", describe(res.Findings))
 	}
 }
+
+// shapeTree lays out a bundle whose unit live/app calls a downloaded module
+// directly and through a local wrapper beside the unit, after init.
+func shapeTree(t *testing.T, rootArg, wrapArg string) (bundle, unit string) {
+	t.Helper()
+	bundle = t.TempDir()
+	unit = filepath.Join(bundle, "live", "app")
+	remote := "variable \"n\" {}\nresource \"random_id\" \"c\" {\n  count       = var.n\n  byte_length = 2\n}\n"
+	files := map[string]string{
+		"live/app/main.tf": "resource \"random_password\" \"db\" {\n  length = 16\n}\n" +
+			"module \"direct\" {\n  source = \"github.com/example-org/count\"\n  n      = " + rootArg + "\n}\n" +
+			"module \"wrap\" {\n  source = \"../../modules/wrap\"\n  pw     = random_password.db.result\n}\n",
+		"modules/wrap/main.tf":                           "variable \"pw\" {}\nmodule \"inner\" {\n  source = \"github.com/example-org/count\"\n  n      = " + wrapArg + "\n}\n",
+		"live/app/.terraform/modules/direct/main.tf":     remote,
+		"live/app/.terraform/modules/wrap.inner/main.tf": remote,
+	}
+	records := []manifestRecord{
+		{Key: "", Dir: "."},
+		{Key: "direct", Source: "git::https://github.com/example-org/count.git", Dir: ".terraform/modules/direct"},
+		{Key: "wrap", Source: "../../modules/wrap", Dir: "../../modules/wrap"},
+		{Key: "wrap.inner", Source: "git::https://github.com/example-org/count.git", Dir: ".terraform/modules/wrap.inner"},
+	}
+	data, _ := json.Marshal(map[string]any{"Modules": records})
+	files["live/app/.terraform/modules/modules.json"] = string(data)
+	for rel, content := range files {
+		p := filepath.Join(bundle, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return bundle, unit
+}
+
+func shapeFiles(fs []apierr.Finding) []string {
+	var out []string
+	for _, f := range fs {
+		if f.Rule == rules.TFSensitiveShape {
+			out = append(out, f.File)
+		}
+	}
+	return out
+}
+
+// A downloaded module's count is judged by what its caller passes: the
+// whole module tree is in view after init, including a local module of the
+// bundle outside the unit's directory, so a secret passed to an allowlisted
+// module that counts with it is refused, and a literal passes.
+func TestDownloadedModuleShapeJudgedByCaller(t *testing.T) {
+	catalog := model.ApprovedCatalog{Providers: []string{"hashicorp/random"}, ModuleSources: []string{"github.com/example-org/"}}
+	cases := []struct {
+		name, rootArg, wrapArg string
+		tree                   bool
+		want                   []string
+	}{
+		{"both clean", "2", "2", true, nil},
+		{"direct gets the password's length", "length(random_password.db.result)", "2", true, []string{".terraform/modules/direct/main.tf"}},
+		{"the wrapper passes it on", "2", "length(var.pw)", true, []string{".terraform/modules/wrap.inner/main.tf"}},
+		// Without the bundle in view the wrapper can't be read, and the module
+		// it calls is judged by its own declarations only: the runner passes
+		// the bundle as Tree for this reason.
+		{"wrapper out of view", "2", "length(var.pw)", false, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bundle, unit := shapeTree(t, tc.rootArg, tc.wrapArg)
+			d := Downloaded{Root: unit, WorkDir: "."}
+			if tc.tree {
+				d.Tree = bundle
+			}
+			res, err := CheckDownloaded(d, catalog)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := shapeFiles(res.Findings)
+			if strings.Join(got, ",") != strings.Join(tc.want, ",") {
+				t.Errorf("shape findings in %v, want %v:%s", got, tc.want, describe(res.Findings))
+			}
+		})
+	}
+}
+
+// Files Skip leaves out of the package check still declare variables for the
+// tree's shape rule, so a generated file that counts with a variable declared
+// in a checked bundle file is not refused for want of the declaration, and a
+// sensitive declaration there still counts.
+func TestDownloadedShapeSeesSkippedDeclarations(t *testing.T) {
+	for _, sensitive := range []bool{false, true} {
+		f := newInitFixture(t)
+		decl := "variable \"n\" {\n  type = number\n}\n"
+		if sensitive {
+			decl = "variable \"n\" {\n  type      = number\n  sensitive = true\n}\n"
+		}
+		f.write("main.tf", decl)
+		f.write("generated.tf", "resource \"random_id\" \"c\" {\n  count       = var.n\n  byte_length = 2\n}\n")
+		res := f.check(Downloaded{RootDownloaded: true, Skip: func(rel string, _ []byte) bool { return rel == "main.tf" }})
+		got := shapeFiles(res.Findings)
+		if sensitive != (len(got) == 1 && got[0] == "generated.tf") {
+			t.Errorf("sensitive=%v: shape findings %v:%s", sensitive, got, describe(res.Findings))
+		}
+	}
+}

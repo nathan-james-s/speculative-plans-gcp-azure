@@ -177,10 +177,24 @@ Without the variable the vault is not touched. A small VM with a public address,
 proxy that requires a password, and an inbound rule for your address only is enough; delete it
 after the run.
 
+## A secret read through the shape of a plan
+
+`TestSecretShapeIsDeniedBeforeAnyToolRuns` adds, one at a time, files to the estate's unit
+whose state holds the planted secrets that count with them: a resource's `count` from the
+state-only `random_password.vault` and from the credential variable, a dynamic block's
+`for_each`, a module call's `count`, and a local module's variable that feeds a `count`.
+OpenTofu would plan each of these, and the number of instances, which no redaction can
+hide, would show a character or the length of the secret. Each is sent by a caller who skips
+the CLI's check and must be denied by the runner's source check, rule `tf.sensitive_shape`,
+before any tool runs: the status is the run's only chunk and it has no exit code. A run that
+planned is a violation, whatever its counts; a denial by another check or rule is
+inconclusive. Its judging, and each attack against both hosts' estate code, are tested
+offline (`shape_harness_test.go`).
+
 ## Offline tests
 
 The harness itself is tested without a deployment: the report's outcomes and counts, the
 skip paths, the egress exceptions, the read-scope, append-blob, and cross-workspace secret
-attacks against fake hosts, and that every fixture of the source check's denied corpus is
+attacks against fake hosts, the judging of the shape attacks, and that every fixture of the source check's denied corpus is
 sent through the API.
 They run with `go test ./tests/conformance/...`.

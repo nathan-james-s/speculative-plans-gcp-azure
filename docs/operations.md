@@ -95,6 +95,10 @@ uniform bucket-level access, and the root refuses overlapping locations at plan 
 | Entra agent identity (Azure host) | `service_callers` as `entra:agent:<client id>`, with a quota; recorded as a cloud agent | `plan` and/or `drift` only |
 | Admin | `admins` | Sees every run |
 
+A caller other than an admin sees only the runs it started, and only while it is still
+assigned to the run's workspace: removed from a workspace, it gets 404 for its runs there by
+every route and remote tool, and an event stream it has open closes within 30 seconds.
+
 `plan`, `drift` and `generate` run. A drift check runs on a commit of the remote repository's
 default branch, never on a working tree. `iac drift` in a checkout fetches the default branch,
 uploads its latest commit, and the API records that commit for each workspace it checks, with

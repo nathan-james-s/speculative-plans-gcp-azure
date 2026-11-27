@@ -114,6 +114,12 @@ const (
 	// TFDataLocalCommand: data "local_command", which the hashicorp/local
 	// provider (2.6.0 and later) reads by running a program.
 	TFDataLocalCommand = "tf.data_local_command"
+	// TFSensitiveShape: the count of a resource, data source, or module, or the
+	// for_each of a dynamic block, depends on a value that may be a secret (from
+	// state, a data source, a module output, a sensitive or undeclared
+	// variable, or a dependency's outputs). The number of instances or blocks is
+	// visible in the plan, where redaction cannot hide it (shape.go).
+	TFSensitiveShape = "tf.sensitive_shape"
 )
 
 // Backend rules.

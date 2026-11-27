@@ -24,7 +24,8 @@ import (
 //     misconfigured instance crash-loops without ever claiming a run;
 //  3. writes the reuse marker and waits for an offer from its host's source;
 //  4. drops an offer for another workspace, with a malformed run ID, or older
-//     than the run time limit, and claims any other (runner.WarmWait); when
+//     than the run time limit, and claims any other (runner.WarmWait), retrying
+//     while the claim's state is unknown, until runner.ClaimDeadline; when
 //     another runner has the run, it keeps waiting, still clean; when the
 //     claim of an offer it holds (Azure) fails otherwise, it leaves the offer
 //     to come back for the job and exits;
@@ -87,8 +88,6 @@ type warmProcess struct {
 	now func() time.Time
 	// pause waits d, or less if ctx ends first.
 	pause func(ctx context.Context, d time.Duration)
-	// claimRetry is runner.WarmWait's RetryWait; zero uses its default.
-	claimRetry time.Duration
 }
 
 // failedStartPause is how long an instance that could not start waiting for a
@@ -184,8 +183,8 @@ func runWarmOnce(ctx context.Context, cfg config.Runner, p process) (int, bool) 
 
 	// Steps 4 and 5: one valid offer, claimed.
 	claimer := &runner.Claimer{Blobs: host.Blobs, Workspace: cfg.Workspace, Executor: model.ExecutorWarm,
-		Nonce: nonce, Instance: instance, StartedAt: p.started, Fresh: true, Now: w.now}
-	runID, err := runner.WarmWait{Offers: src.Next, Claimer: claimer, MaxAge: settings.Timeout, Now: w.now, RetryWait: w.claimRetry, Log: log}.Next(ctx)
+		Nonce: nonce, Instance: instance, StartedAt: p.started, Fresh: true, Now: w.now, Sleep: p.claimSleep}
+	runID, err := runner.WarmWait{Offers: src.Next, Claimer: claimer, MaxAge: settings.Timeout, Now: w.now, Log: log}.Next(ctx)
 	if err != nil {
 		switch {
 		case ctx.Err() != nil:

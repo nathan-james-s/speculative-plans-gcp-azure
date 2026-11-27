@@ -52,6 +52,12 @@ func (p *pipeline) checkDownloads(u *unitRun) *stop {
 	var findings []string
 	for _, t := range targets {
 		t.Skip = p.ownOverride
+		if t.Root == u.dir {
+			// The unit runs in place: its local modules may sit anywhere in
+			// the bundle, and the shape rule needs them in view to follow
+			// what they pass to the modules init downloaded.
+			t.Tree = p.root
+		}
 		res, err := sourcecheck.CheckDownloaded(t, p.cfg.Catalog)
 		if err != nil {
 			p.log.Error("checking downloaded code", "error", err)

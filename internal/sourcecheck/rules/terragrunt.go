@@ -46,6 +46,7 @@ type tgInfo struct {
 	rsGenerate   []hclsyntax.Expression // remote_state generate objects
 	rsConfig     []*Attr                // remote_state config values, by argument
 	stackItems   []*Block
+	inputs       []*Attr // the inputs argument
 }
 
 // checkTerragrunt checks every Terragrunt file: structure once, and everything that
@@ -188,6 +189,9 @@ func (b *bundle) tgStructure(f *File) *tgInfo {
 		}
 		if a.Name == "remote_state" {
 			b.remoteStateObject(f.Path, a.Expr, info)
+		}
+		if a.Name == "inputs" {
+			info.inputs = append(info.inputs, a)
 		}
 	}
 	for _, blk := range blocks {
@@ -426,6 +430,9 @@ func (b *bundle) tgContext(info *tgInfo, s *scope) (includes, reads []string) {
 	}
 	for _, g := range info.rsGenerate {
 		b.rsGenerate(f.Path, g, s)
+	}
+	if f.Kind.IsTerragrunt() {
+		b.unitInputsFor(info, s)
 	}
 	return includes, reads
 }
@@ -757,6 +764,7 @@ func (b *bundle) checkGenerated(label, name, contents string, line, contentsLine
 		add(line, rule, fmt.Sprintf("generate %q writes %s; line %d of that file: %s", label, name, l, msg))
 	}
 	t.check(gf)
+	b.generated = append(b.generated, shapeGenerated{dir: unitDir, f: gf, add: t.add})
 }
 
 // rsGenerate checks remote_state's generate = { path, if_exists }.

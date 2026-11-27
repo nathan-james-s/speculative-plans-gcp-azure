@@ -378,3 +378,48 @@ func TestLimiterEvictionOrder(t *testing.T) {
 		t.Errorf("%d buckets after evicting a tenth of 30 and adding one, want 28", len(l.buckets))
 	}
 }
+
+// SeesRun: an admin sees every run; anyone else must be the requester and be
+// assigned to the run's workspace now. The operations the assignment allows and
+// the caller type don't matter: the rule is assignment.
+func TestSeesRun(t *testing.T) {
+	run := func(principal, ws string) model.Run {
+		return model.Run{ID: "r", Workspace: ws, Requester: model.Requester{Principal: principal}}
+	}
+	assigned := func(id auth.Identity, ops []model.Operation, workspaces ...string) Caller {
+		c := Caller{Identity: id}
+		for _, ws := range workspaces {
+			c.Assignments = append(c.Assignments, model.Assignment{Principal: id.Principal, Workspace: ws, CallerType: model.CallerDeveloper, Operations: ops})
+		}
+		return c
+	}
+	plan := []model.Operation{model.OpPlan}
+	dev := auth.Identity{Principal: "entra:dev"}
+	localAgent := auth.Identity{Principal: "entra:dev", AgentClient: true}
+	cloudAgent := auth.Identity{Principal: "github:1/2", CallerType: model.CallerCloudAgent}
+	service := auth.Identity{Principal: "google:sa@example.com", CallerType: model.CallerService}
+	for _, tc := range []struct {
+		name string
+		c    Caller
+		run  model.Run
+		want bool
+	}{
+		{"requester assigned to the run's workspace", assigned(dev, plan, "a", "b"), run("entra:dev", "a"), true},
+		{"requester assigned elsewhere only", assigned(dev, plan, "b"), run("entra:dev", "a"), false},
+		{"requester with no assignment", assigned(dev, plan), run("entra:dev", "a"), false},
+		{"another caller assigned to the workspace", assigned(dev, plan, "a"), run("entra:other", "a"), false},
+		{"a run with no requester", assigned(dev, plan, "a"), run("", "a"), false},
+		{"assignment narrowed to another operation", assigned(dev, []model.Operation{model.OpDrift}, "a"), run("entra:dev", "a"), true},
+		{"local agent of an assigned developer", assigned(localAgent, plan, "a"), run("entra:dev", "a"), true},
+		{"local agent of a developer removed from the workspace", assigned(localAgent, plan, "b"), run("entra:dev", "a"), false},
+		{"cloud agent with its repository entry", assigned(cloudAgent, plan, "a"), run("github:1/2", "a"), true},
+		{"cloud agent whose repository entry was removed", assigned(cloudAgent, plan, "b"), run("github:1/2", "a"), false},
+		{"service caller with its entry", assigned(service, plan, "a"), run("google:sa@example.com", "a"), true},
+		{"service caller whose entry was removed", assigned(service, plan, "b"), run("google:sa@example.com", "a"), false},
+		{"admin with no assignment", Caller{Identity: auth.Identity{Principal: "entra:admin"}, Admin: true}, run("entra:dev", "a"), true},
+	} {
+		if got := tc.c.SeesRun(tc.run); got != tc.want {
+			t.Errorf("%s: SeesRun = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

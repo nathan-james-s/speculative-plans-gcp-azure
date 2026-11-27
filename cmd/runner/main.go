@@ -62,8 +62,10 @@ type process struct {
 	host func(ctx context.Context, cfg config.Common) (iface.Host, error)
 	// claimMessage receives a dispatch message on the Azure host.
 	claimMessage func(cfg config.Runner) claimFunc
-	// claimRetry is runner.ClaimHeld's retry wait; zero uses its default.
-	claimRetry time.Duration
+	// claimSleep is the wait between attempts of a claim whose state is
+	// unknown (runner.Claimer.Sleep), on the job and the warm path; nil waits
+	// on a timer.
+	claimSleep func(ctx context.Context, d time.Duration) error
 	// execute runs steps 0 to 12 of contracts/runner.md for cfg.RunID.
 	execute func(ctx context.Context, host iface.Host, s runner.Settings, cfg config.Runner, workDir string, environ []string, log *slog.Logger) (model.RunOutcome, error)
 	// hostname names the container instance in a claim when nothing better does.
@@ -176,13 +178,17 @@ func run(ctx context.Context, p process) int {
 		log.Error("the run was not executed", "error", err)
 		return 1
 	}
+	// Either way the claim is retried while its state is unknown, until
+	// runner.ClaimDeadline.
 	c := &runner.Claimer{Blobs: host.Blobs, Workspace: cfg.Workspace, Executor: model.ExecutorJob,
-		Nonce: nonce, Instance: instanceName(p.getenv, p.hostname), StartedAt: p.started}
+		Nonce: nonce, Instance: instanceName(p.getenv, p.hostname), StartedAt: p.started, Sleep: p.claimSleep}
 	if msg.Delete != nil {
 		// A held message (Azure): claim, then delete. A claim that fails is
 		// left on the queue for another execution, up to maxDeliveries.
-		err = runner.ClaimHeld(ctx, c, cfg.RunID, msg.Delete, p.claimRetry, log)
+		err = runner.ClaimHeld(ctx, c, cfg.RunID, msg.Delete, 0, log)
 	} else {
+		// A run ID from the execution (GCP): nothing comes back if the claim
+		// fails, so the run is then not executed and the API times it out.
 		err = c.Claim(ctx, cfg.RunID)
 	}
 	switch {

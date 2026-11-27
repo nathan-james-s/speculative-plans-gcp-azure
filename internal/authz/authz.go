@@ -187,6 +187,25 @@ func (c Caller) Authorize(workspace string, op model.RunOperation) (Decision, *a
 	return Decision{CallerType: ct, Quota: as.Quota}, nil
 }
 
+// SeesRun is the one rule for reading anything about a run: its status, its
+// output, its result, its place in a listing. An admin sees every run. Anyone
+// else must be the run's requester and be assigned, now, to the run's workspace:
+// a caller removed from a workspace stops seeing its own runs there, even while
+// it stays assigned elsewhere. Any assignment counts, whatever operations it
+// allows and whatever the caller type: for a cloud agent or a service caller the
+// assignment is its trusted-repository or service-caller entry for the
+// workspace, and a local agent acts on its developer's assignments.
+func (c Caller) SeesRun(run model.Run) bool {
+	if c.Admin {
+		return true
+	}
+	if run.Requester.Principal == "" || run.Requester.Principal != c.Principal {
+		return false
+	}
+	_, assigned := c.Assignment(run.Workspace)
+	return assigned
+}
+
 // HasAssignment reports whether the caller is assigned to any workspace. A caller
 // with none may authenticate but may not use the platform: it can't upload code or
 // learn anything about stored content.

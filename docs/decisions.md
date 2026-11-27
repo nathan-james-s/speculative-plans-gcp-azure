@@ -315,6 +315,28 @@ same way on both profiles.
   cap until it times out, and `iac` waits for it as for any queued run.
 - **How to change it.** Not configurable.
 
+### A run claim whose outcome is unknown is retried for two minutes
+
+- **Default.** In a workspace with the warm runner on, each runner creates the run's claim
+  before it reads anything of the run, and only the runner whose claim is in storage executes
+  it. A create can be written and still report an error (its answer was lost), and reading
+  the claim back can fail too. Every runner (job or warm, on either host) then tries the
+  create and the read-back again, with waits from one second doubling up to 15 seconds, for
+  up to two minutes: finding its own claim means the run is its own, finding another
+  runner's means it is taken. A claim that cannot be read is never treated as its own.
+- **Why.** Giving up at once lost the run: the claim in storage was the runner's own, so every
+  later runner found a claim that was not theirs and executed nothing, and the caller saw
+  `queued` until the run timed out. Retrying cannot run a run twice, because the claim is
+  created only if absent and never overwritten, so a message that comes back during the
+  retries (Azure holds it for 30 seconds) starts a runner that competes for the same claim.
+  Two minutes fits inside the five minutes every runner and the API allow past the run's time
+  limit.
+- **Cost or risk.** A storage outage longer than two minutes, at the moment a run is claimed,
+  still loses that run, as any storage outage during a run would: the caller sees it time
+  out. While storage is failing, an Azure message that keeps coming back starts a job
+  execution each time, each retrying for up to two minutes, until its fifth delivery drops it.
+- **How to change it.** Not configurable.
+
 ## Identity and sign-in
 
 ### GCP: gcloud sign-in is the zero-setup default
@@ -485,6 +507,32 @@ same way on both profiles.
   The record of every internal error and the order "first-read record, then output" have
   been tested against the in-memory host only, not yet on a real deployment.
 
+### Reading a run needs a current assignment to its workspace
+
+- **Default.** Every read of a run (its status, its event stream, its result, its place in
+  `GET /v1/runs`, and the remote MCP tools `get_status` and `get_result`) is answered only
+  to an admin, or to the caller that started the run while that caller is assigned to the
+  run's workspace. Assignments are read again on every request, and an event stream that is
+  already open reads them again every 30 seconds and closes, with nothing more sent, once
+  its caller no longer qualifies. A refused read gets the same 404 as a run that does not
+  exist, and is audited as a refusal. The rule is the assignment, not its operations: a
+  caller whose operations in the workspace are narrowed still reads its runs there. It is
+  the same for every caller type: for a GitHub Actions caller the assignment is its
+  repository's `trusted_github_repositories` entry for the workspace, for a service caller
+  or an Entra agent identity its `service_callers` entry, and a developer's local agent
+  reads with the developer's assignments.
+- **Why.** Before, a read checked only that the caller was the run's requester and was
+  assigned to some workspace. A caller removed from one workspace but still assigned to
+  another kept reading its runs in the first, including output those runs produced after the
+  removal, until the output expired with retention. Removing someone from a workspace should
+  stop what they can see there.
+- **Cost or risk.** A caller removed from a workspace loses its own run history there, the
+  plans it ran before the removal included, for as long as it stays removed; an admin can
+  still read them, and assigning the caller again restores them. An open stream can deliver
+  up to 30 seconds of output after the removal. Each open stream reads its caller's
+  assignments once more every 30 seconds.
+- **How to change it.** Not configurable.
+
 ### Drift checks need the repository's code
 
 - **Default.** A drift check runs on code, never on state alone, and on a commit of the remote
@@ -536,13 +584,17 @@ same way on both profiles.
     `google_kms_secret`, `google_kms_secret_asymmetric`, `google_client_config` (it returns
     the runner's access token), `google_service_account_access_token`,
     `google_service_account_id_token`, `google_service_account_jwt`,
-    `google_storage_object_signed_url`.
+    `google_storage_object_signed_url`, `google_runtimeconfig_variable`,
+    `google_compute_instance_serial_port` (a VM's console output, where boot scripts often
+    print secrets).
   - Azure: `azurerm_key_vault_secret`, `azurerm_key_vault_certificate_data`,
     `azurerm_key_vault_encrypted_value`, `azurerm_app_configuration_key`,
     `azurerm_app_configuration_keys`, `azurerm_storage_table_entity`,
     `azurerm_storage_table_entities`, `azurerm_function_app_host_keys`,
     `azurerm_source_control_token`, `azurerm_storage_account_sas`,
-    `azurerm_storage_account_blob_container_sas`, `azurerm_eventhub_sas`.
+    `azurerm_storage_account_blob_container_sas`, `azurerm_eventhub_sas`, and the Automation
+    account variables (`azurerm_automation_variable_bool`, `_datetime`, `_int`, `_object`,
+    `_string`, and `azurerm_automation_variables`).
   - AWS: `aws_s3_object`, `aws_s3_bucket_object`, `aws_secretsmanager_secret_version`,
     `aws_ssm_parameter`, `aws_ssm_parameters_by_path`, `aws_kms_secrets`,
     `aws_ecr_authorization_token`, `aws_eks_cluster_auth`.
@@ -563,6 +615,48 @@ same way on both profiles.
 - **How to change it.** Name the type in `catalog.data_source_allowlist`. Every caller of
   every workspace can then use it, so allow it only when the content it reads is not secret
   to them.
+
+### A count that could show a secret is refused
+
+- **Default.** The source check refuses (rule `tf.sensitive_shape`) a `count` of a resource,
+  data source, or module call that depends on a value that may be a secret, and a dynamic
+  block whose number of blocks does. A value may be a secret when it comes from a resource
+  (state), a data source, a module output, `self`, a variable declared `sensitive` or
+  `ephemeral`, a variable the check cannot see declared, or a variable that a module call or a
+  Terragrunt `inputs` entry sets from any of these or from a value the check cannot compute
+  from the bundle (a dependency's outputs, `get_env`, an included or read configuration). The
+  check follows the value through locals, conditionals, `for` expressions, splats, function
+  calls, templates, JSON syntax, files that `generate` blocks write, and into local modules
+  through their arguments; after `init` it does the same over the whole module tree, so a
+  downloaded module's `count` is judged by what its caller passes. For a dynamic block only
+  the number of elements matters: a tuple has as many elements as are written and an object
+  as many keys, so `for_each = { NAME = aws_instance.x.id }` passes, while a `for` expression
+  over a resource's attribute, a condition on one, or `toset` of one does not. Anything the
+  check cannot follow is refused.
+- **Why.** Redaction hides values but not how many instances or blocks a plan holds, and
+  OpenTofu accepts a sensitive value in `count` and in a dynamic block's `for_each`. So
+  `count = index(local.alphabet, substr(random_password.db.result, 0, 1))` showed the first
+  character of a password as a number of instances, and a plan with one such resource per
+  character showed all of it. Instance addresses and change counts stream while the plan
+  runs, before any check of the finished plan could hold them back, so the code is refused
+  before anything runs. OpenTofu itself refuses a sensitive value in a resource's or module's
+  `for_each`, in `lifecycle` `enabled`, and in an import ID or target key, so the rule leaves
+  those positions alone; a test with the real OpenTofu fails if that changes.
+- **Cost or risk.** Configurations whose instance count follows data are refused, even when
+  the data is not secret: `count = length(data.google_compute_zones.available.names)`,
+  `count = length(aws_subnet.private)`, `count = var.vpc_id != null ? 1 : 0` in a module
+  whose caller passes `module.vpc.id`, a dynamic block over a list a data source returns,
+  and a `count` on a variable a Terragrunt input sets from a dependency's output. The check
+  computes a Terragrunt input only from literals, the file's own locals, path functions, and
+  files in the bundle, so an input read from `include.<name>.locals`, a
+  `read_terragrunt_config` result, a feature flag, or a stack's `values` counts as possibly
+  secret too, though it is not. A registry module that counts with a variable is refused when
+  the caller passes such a value. Error
+  text is a channel this rule does not close ([security-model.md](security-model.md#residual-risks)).
+- **How to change it.** Not configurable. Use `for_each` instead of `count` for an
+  instance per element of data (`for_each = toset(data.google_compute_zones.available.names)`):
+  OpenTofu refuses a sensitive value there itself, so the rule allows it. Or compute the count
+  from a variable or a literal (pass the list as an input).
 
 ### The source check never relies on where the bundle is
 
@@ -667,7 +761,7 @@ same way on both profiles.
   - *A message is held, not taken, until the run is claimed.* The warm runner receives a
     message hidden for 30 seconds, creates the run's claim, and only then deletes the
     message. If the claim fails for any reason other than another runner having the run
-    (after three tries), or the instance stops before it claims, the message is not deleted:
+    (after retrying for two minutes), or the instance stops before it claims, the message is not deleted:
     it is back on the queue when the 30 seconds end, and the job runs the run. After a failed
     claim the instance exits, so it does not take the same message again. The runner identity
     cannot change a message's visibility (Storage Queue Data Message Processor), so a run

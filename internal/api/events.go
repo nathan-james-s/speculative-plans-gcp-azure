@@ -18,6 +18,12 @@ import (
 // the chunk as JSON. A client resumes with Last-Event-ID. A comment keeps the
 // connection alive every KeepAlive. The stream ends after the status event; the
 // server also closes it after MaxStream, and the client reconnects.
+//
+// Who sees the run is checked when the stream opens and again every
+// AccessRecheck while it is open, from freshly read assignments: a caller
+// removed from the run's workspace (or whose assignments can't be read) has its
+// stream closed with nothing more sent, as if the run had gone, and reconnecting
+// gets the run's 404. The refusal is audited as any other.
 func (s *Server) GetV1RunsIdEvents(w http.ResponseWriter, r *http.Request, id string, params gen.GetV1RunsIdEventsParams) {
 	ctx := r.Context()
 	c := callerFrom(r)
@@ -53,6 +59,9 @@ func (s *Server) GetV1RunsIdEvents(w http.ResponseWriter, r *http.Request, id st
 	defer keepAlive.Stop()
 	poll := time.NewTicker(s.opts.PollInterval)
 	defer poll.Stop()
+	recheck := time.NewTicker(s.opts.AccessRecheck)
+	defer recheck.Stop()
+	recheckDue := false
 	readAudited := false
 	// A fresh stream of a run still waiting for its runner says so at once
 	// (SC-002): on GCP the job's cold start alone takes from 15 seconds to well
@@ -60,6 +69,12 @@ func (s *Server) GetV1RunsIdEvents(w http.ResponseWriter, r *http.Request, id st
 	announce := params.LastEventID == nil && run.Status == model.StatusQueued && run.OutputChunks == 0
 
 	for {
+		if recheckDue {
+			recheckDue = false
+			if !s.streamStillVisible(ctx, c, run) {
+				return
+			}
+		}
 		keys, err := s.host.Blobs.List(ctx, prefix, after)
 		if err != nil {
 			s.log.ErrorContext(ctx, "listing chunks", "run_id", run.ID, "error", err)
@@ -138,8 +153,29 @@ func (s *Server) GetV1RunsIdEvents(w http.ResponseWriter, r *http.Request, id st
 			}
 			_ = rc.Flush()
 		case <-poll.C:
+		case <-recheck.C:
+			recheckDue = true
 		}
 	}
+}
+
+// streamStillVisible re-checks, for an open event stream, that its caller still
+// sees run. When it doesn't, the refusal is audited (the middleware saw a 200
+// and can't) and the stream must end.
+func (s *Server) streamStillVisible(ctx context.Context, c authz.Caller, run model.Run) bool {
+	fresh, ok, err := s.stillSeesRun(ctx, c, run)
+	if err != nil {
+		if ctx.Err() == nil { // not just the client going away
+			s.log.ErrorContext(ctx, "ending an event stream: the caller's assignments could not be re-read", "run_id", run.ID, "error", err)
+		}
+		return false
+	}
+	if !ok {
+		s.auditCallerRefusal(context.WithoutCancel(ctx), fresh, apierr.CheckNotFound)
+		s.log.WarnContext(ctx, "ending an event stream: the caller no longer sees the run", "run_id", run.ID, "principal", c.Principal)
+		return false
+	}
+	return true
 }
 
 // waitingForRunner is the progress line a fresh stream of a queued run starts
