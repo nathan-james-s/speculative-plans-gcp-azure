@@ -794,8 +794,8 @@ repository):
   (it needs the workflow on the default branch); and the permission check on Azure, **not
   run from GitHub on Azure; needs `Application.Read.All` with admin consent**: the OIDC
   sign-in succeeded, but the check stopped at its first Microsoft Graph read (403), and
-  owning the platform's applications is not enough. Whether the owner grants that
-  permission is undecided. The same check passes from the deployer's sign-in inside the
+  owning the platform's applications is not enough. The owner decided on
+  2026-11-27 not to grant that tenant-wide permission for the test run. The same check passes from the deployer's sign-in inside the
   conformance suite. Closed by the example workflow on the default branch of a repository a
   deployment trusts, and, on Azure, by that Graph permission. The release workflow and the
   weekly base image check have not run either: no release has been tagged, and no run of

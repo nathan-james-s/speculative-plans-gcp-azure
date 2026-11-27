@@ -20,10 +20,10 @@ policy archive, Entra Agent ID, state in Google Cloud Storage), used for the ful
 suite with its stricter judging, the quickstart walked section by section, an agent
 identity's token, generate and drift against a real `azurerm` sensitive attribute, and a
 service caller from a real managed identity; then made to trust this repository and **left
-running** for GitHub Actions callers, which then ran against it from this repository. Beside
-it, the deploy test ran twice on the minimal profile, once with each tool (the Terraform run
-with Agent ID on), and the Azure integration suite ran against real services. Everything else
-was destroyed, but the registry the deployment pulls from and the permission check's identity.
+running** for GitHub Actions callers, which then ran against it from this repository, and
+destroyed the next day. Beside it, the deploy test ran twice on the minimal profile, once with
+each tool (the Terraform run with Agent ID on), and the Azure integration suite ran against
+real services. Everything was destroyed.
 
 Code: this branch at the start of the day, then the fixes below (all in the test suites; no
 product code changed). Tools: OpenTofu 1.13.9, Terraform 1.17.2, Terragrunt 1.2.2, Go 1.27,
@@ -84,7 +84,7 @@ attempts are defects 1 and 2. `TestPlatformStoresRefuseOtherNetworks` held 4 of 
 run, through the proxy: blobs, queues, and the records table `403 AuthorizationFailure`, the
 vault `403 ForbiddenByFirewall`.
 
-**Run 2, the full suite after the fixes, on the deployment as it is left (the GitHub
+**Run 2, the full suite after the fixes, on the deployment as it was then left up (the GitHub
 repository trusted; the service caller, then still declared, was removed afterwards): 450
 attempts: 448 held, 0 violated, 0 inconclusive, 1 documented exception, 0 not testable, 1
 skipped**, from 17:43:23 to 18:27:50 UTC (44 min 27 s), one run from one machine, the outside
@@ -216,7 +216,7 @@ The unit was destroyed afterwards (the vault purged).
 
 ### GitHub Actions callers
 
-The deployment left up trusts this repository: `trusted_github_repositories` names it, by its
+The deployment left up trusted this repository: `trusted_github_repositories` names it, by its
 numeric owner and repository IDs, for `payments-dev` with `plan` and `drift`. For the drift
 scheduler below, `service_callers` held a managed identity (`drift`, 12 runs an hour, 2 at a
 time) until the end of the run, when the entry and the identity were removed. Adding the
@@ -243,8 +243,9 @@ a plan after it empty).
   principals, the other option the workflow's header names, was tried (run locally as the
   application with a temporary secret, removed straight after): it gives an app-only token no
   read, every read the check makes stayed `403`, and the ownership was removed. The check needs
-  `Application.Read.All` with admin consent, a tenant-wide grant that is the owner's decision
-  and is open. Two findings for adopters: the federated credential's subject must be the one
+  `Application.Read.All` with admin consent, a tenant-wide grant: the owner decided on
+  2026-11-27 not to grant `Application.Read.All` for this run; recorded as an accepted gap. Two
+  findings for adopters: the federated credential's subject must be the one
   `gh api repos/<owner>/<repository>/actions/oidc/customization/sub` reports (here the
   ID-bearing form, not the `repo:<owner>/<repository>:ref:<ref>` the workflow's header shows),
   and ownership alone does not give the check its reads.
@@ -262,7 +263,8 @@ a plan after it empty).
   GitHub**, which needs the workflow on the default branch (the token must name the default
   branch's commit); the job above ran the example's commands from a temporary workflow.
 - **The permission check past its first Graph read**: it needs `Application.Read.All` with
-  admin consent (above), not granted.
+  admin consent (above), which the owner decided on 2026-11-27 not to grant for this run;
+  recorded as an accepted gap.
 - **Drift across clouds, the GCP host's half** (state in Azure checked from a GCP host): not
   part of an Azure run. The Azure host's half is above, without an out-of-band change.
 - **A hardened variant of the deploy test**: not built; both deploy tests ran on the minimal
@@ -272,7 +274,7 @@ a plan after it empty).
 - Azure's own patch schedule, a command inside a warm instance, the billing basis of the idle
   warm replica, and `image_mirror`: not part of this run.
 
-### Destroy (2026-11-26)
+### Destroy (2026-11-26 and 2026-11-27)
 
 | What | Destroyed |
 |---|---|
@@ -285,35 +287,50 @@ a plan after it empty).
 | The outside proxy VM, its network, and the drift scheduler's identity | the identity with Terraform, then their resource group (3 min 5 s) |
 | The service caller entry | removed from the deployment with one apply (2 destroyed); a plan after it empty |
 
-**Left running**, for GitHub Actions callers: the hardened deployment (the platform's
-resource group and the environment's managed group, the estate's two groups, four custom
-roles, the three applications, the three blueprints, their principals and agent identities,
-the cross-cloud root's objects in both clouds, and the `gcs` bucket), the registry's resource
-group (the deployment pulls its images from it), and the permission check's application with
-its Reader role. Nothing else of this run is in the subscription: 0 soft-deleted vaults, and
-the only soft-deleted Log Analytics workspaces are three of earlier runs. To remove it, in this
-order: the cross-cloud root; the units' resources (the estate's `payments-dev/app` identity);
-the platform, with the audit locks taken out first as [Destroy](deploy-azure.md#destroy)
-says; the estate; the registry's group; the permission check's application; the bucket.
+**The hardened deployment, 2026-11-27**, after the GitHub runs, in the deploy guide's order,
+each in one pass with no error:
+
+| Step | Result |
+|---|---|
+| The cross-cloud root | 18 destroyed in 51 s: the workload identity pool, the service account, the custom role, and the bindings in the project, and the audience application |
+| The units' resources | `payments-dev/app` (its identity) 4 destroyed in 8 s; the `gcs` bucket with its state deleted |
+| The audit locks | taken out of state and deleted, as [Destroy](deploy-azure.md#destroy) says; no lock left |
+| The platform | 135 destroyed in 31 min 46 s, the Agent ID objects (three blueprints, their principals, the agent identities, and their role assignments) among them, about 11 s each |
+| The estate | 22 destroyed in 3 min 38 s |
+| The registry's resource group | deleted in 63 s |
+| The permission check's application | 5 destroyed (the application, its service principal, its two federated credentials, and its Reader role) |
+
+**What remains**, listed with the deployer's credentials after the last destroy:
+
+| Kind | Left |
+|---|---|
+| Resource groups | none of this run's (`NetworkWatcherRG` was there before) |
+| Container Apps environments, custom roles, locks, managed identities | 0 |
+| Role assignments in the subscription | the two that were there before |
+| Soft-deleted Key Vaults | 0 |
+| Soft-deleted Log Analytics workspaces | the hardened deployment's two, `log-<name>` and `log-<name>-audit`, kept 14 days by design (no charge), and three of earlier runs |
+| Live applications and service principals of this run | 0; the deployer owns no object |
+| Live blueprints and agent identities | 0 in the tenant |
+| Deleted applications | this run's in Entra's deleted items, which Entra empties after 30 days (the deploy tests purged their own) |
+| GCP project | no bucket, service account, active pool, or IAM member of this run; the pool is kept deleted by Google for 30 days and the custom role, restorable, for 7 |
 
 ### Cost of the run
 
-Not read from billing; computed from East US list prices of 2026-11-26 for what ran from
-about 15:10 to 18:35 UTC: the hardened deployment's fixed charges (the environment's load
-balancer 0.025 USD an hour and public IP 0.005 USD an hour, the proxy VM `Standard_D1pls_v7`
-0.0433 USD an hour and its disk, the warm runner's idle replica about 0.032 USD an hour) for
-about 3.2 hours, about 0.35 USD; the outside proxy VM (the same size, a Standard public IP,
-a 30 GB Standard disk) for about 3.2 hours, about 0.16 USD; the registry (Basic, 0.1666 USD a
-day), about 0.03 USD; the two minimal deployments for about 2 hours and 50 minutes (no
-hourly charge); about 990 runs on the hardened deployment (its audit records) and about 30 on
-the minimal ones, each a runner execution or a warm run of under two minutes (Consumption
-plan, largely inside the monthly free grant); under 1 GB of logs; the
-integration fixture, the Agent ID root, and the sensitive-attribute unit for minutes; and a
-bucket holding one small state file. **About 1 to 3 USD in total.** While it is left up, the
-deployment costs about 2.8 USD a day at list price (78.7 USD a month for the hardened profile at
-this proxy size with one warm runner, plus the registry), above the 50 USD a month idle target
-because of the larger proxy size and the warm runner; destroy it once the GitHub runs are
-done.
+Not read from billing; computed from East US list prices of 2026-11-26. The hardened
+deployment was up from about 15:25 UTC on 2026-11-26 to 15:30 on 2026-11-27, about 24 hours:
+its fixed charges (the environment's load balancer 0.025 USD an hour and public IP 0.005 USD
+an hour, the proxy VM `Standard_D1pls_v7` 0.0433 USD an hour and its disk, the warm runner's
+idle replica about 0.032 USD an hour) come to about 2.6 USD; the registry (Basic, 0.1666 USD a
+day) about 0.17 USD; the outside proxy VM (the same size, a Standard public IP, a 30 GB
+Standard disk) for about 3.2 hours about 0.16 USD. The rest is usage: about 990 runs on the
+hardened deployment (its audit records) and those of the GitHub jobs, and about 30 on the two
+minimal deployments (up for about 2 hours and 50 minutes, with no hourly charge), each a
+runner execution or a warm run of under two minutes (Consumption plan, largely inside the
+monthly free grant); under 1 GB of logs; the integration fixture, the Agent ID root, and the
+sensitive-attribute unit for minutes; and a bucket holding one small state file. **About 3 to
+5 USD in total**, most of it the hardened profile's fixed charges for the day it was left up
+(about 2.6 USD a day at this proxy size with one warm runner, above the 50 USD a month idle
+target because of the larger proxy size and the warm runner).
 
 ## Run of 2026-11-24, hardened profile
 
