@@ -92,6 +92,11 @@ type bundle struct {
 	generated  []shapeGenerated
 	unitInputs []tgInputs
 	unitRoots  map[string]map[string]bool
+
+	// For the dependency outputs rule (depoutputs.go): every Terragrunt file's
+	// structure, and which files read dependency outputs.
+	tgInfo  map[string]*tgInfo
+	hasDeps map[string]bool
 }
 
 func newBundle(in Input) *bundle {

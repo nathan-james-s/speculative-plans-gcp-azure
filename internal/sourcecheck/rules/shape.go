@@ -177,6 +177,7 @@ type tgInputs struct {
 	inputs []*Attr
 	file   string
 	s      *scope
+	info   *tgInfo
 }
 
 func (b *bundle) newShapes() *shapes {
@@ -1013,6 +1014,6 @@ func (b *bundle) unitInputsFor(info *tgInfo, s *scope) {
 		}
 	}
 	if len(info.inputs) > 0 {
-		b.unitInputs = append(b.unitInputs, tgInputs{unit: unit, inputs: info.inputs, file: info.f.Path, s: s})
+		b.unitInputs = append(b.unitInputs, tgInputs{unit: unit, inputs: info.inputs, file: info.f.Path, s: s, info: info})
 	}
 }

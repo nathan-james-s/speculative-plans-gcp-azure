@@ -226,6 +226,54 @@ exit code 3
 The same goes for a `count` computed from a resource's or a data source's attributes, and for
 the number of blocks of a dynamic block ([decisions.md](decisions.md#a-count-that-could-show-a-secret-is-refused)).
 
+**A dependency's sensitive output in an ordinary variable.** `live/app`'s output `conn`,
+which holds the password, is marked sensitive in its state. Terragrunt passes a dependency's
+outputs to a unit as plain variables, so a unit that declares the receiving variable without
+`sensitive = true` would show it:
+
+```bash
+cd /tmp/sample-estate/live
+mkdir peek
+cat > peek/terragrunt.hcl <<'EOF'
+dependency "app" {
+  config_path = "../app"
+}
+
+inputs = {
+  conn = dependency.app.outputs.conn
+}
+EOF
+cat > peek/main.tf <<'EOF'
+terraform {
+  backend "gcs" {
+    bucket = "specplan-sample-state"
+    prefix = "payments-dev/peek"
+  }
+}
+
+variable "conn" {
+  type = string
+}
+
+output "conn" {
+  value = upper(var.conn)
+}
+EOF
+$REPO/bin/iac plan peek; echo "exit code $?"
+```
+
+```text
+run ... (workspace payments-dev): denied, denied by check "source_policy": A variable of unit "live/peek" that receives a sensitive output of a dependency is not declared sensitive (1 finding(s)); ...
+live/peek/terragrunt.hcl:6: tg.sensitive_input: variable "conn" receives output "conn" of dependency "app" (live/app), which the dependency's state marks sensitive, but the unit's OpenTofu code declares it without sensitive = true, ...
+exit code 3
+```
+
+Which outputs are sensitive is known only from the dependency's state, so the runner refuses
+this after reading them, before the unit is planned. Declare the variable with
+`sensitive = true` and the plan runs; OpenTofu then also requires `sensitive = true` on the
+output, and shows it as `(sensitive value)`. Remove the unit with `rm -r peek`
+([decisions.md](decisions.md#a-sensitive-dependency-output-needs-a-sensitive-variable)).
+
 **A caller with no assignment to the workspace.**
 
 ```bash

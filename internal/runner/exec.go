@@ -33,6 +33,13 @@ type unitRun struct {
 	// state. The dependency gate sets it only when every dependency target in the
 	// bundle is registered to this workspace and has state (dependency.go).
 	realOutputs bool
+	// outputs are the outputs Terragrunt read for the unit, by dependency
+	// target: each output's name, and whether the dependency's state marks it
+	// sensitive. readsSensitive is set once one was. seenCaptures are the
+	// captures already read (sensitive.go).
+	outputs        map[string]map[string]bool
+	readsSensitive bool
+	seenCaptures   map[string]bool
 }
 
 // unitResult is what planning a unit produced. planJSON and schemaJSON hold
@@ -43,7 +50,10 @@ type unitResult struct {
 	schemaJSON []byte
 	// errText is unredacted error text from the tools. It is redacted and
 	// truncated before it is written anywhere.
-	errText  string
+	errText string
+	// toolText reports that errText is a tool's own error output (stderr),
+	// rather than OpenTofu's diagnostics or the runner's own text.
+	toolText bool
 	timedOut bool
 	// denied, when set, stops the whole run: a gate between the unit's init
 	// and its plan denied it (downloaded.go).
@@ -121,7 +131,8 @@ func (p *pipeline) tool(u *unitRun, args ...string) (string, []string) {
 // Progress chunks come only from the plan's event stream. Init is the first
 // command that touches the unit's backend, so prepareUnits must have run: when
 // the state object is missing, init itself fails for a read-only identity.
-func (p *pipeline) planUnit(ctx context.Context, u *unitRun, fast bool) unitResult {
+func (p *pipeline) planUnit(ctx context.Context, u *unitRun, fast bool) (result unitResult) {
+	defer func() { result = p.afterUnit(u, result) }()
 	if r, done := p.checkGenerated(ctx, u); done {
 		return r
 	}
@@ -156,10 +167,11 @@ func (p *pipeline) planUnit(ctx context.Context, u *unitRun, fast bool) unitResu
 	}
 	if res.ExitCode != model.ExitNoChanges && res.ExitCode != model.ExitChanges {
 		text := strings.Join(events.errors, "\n\n")
+		fromTool := false
 		if text == "" {
-			text = stderrErrors(res.Stderr)
+			text, fromTool = stderrErrors(res.Stderr), true
 		}
-		return unitResult{exitCode: model.ExitError, errText: withFallback(text, "plan", res.ExitCode)}
+		return unitResult{exitCode: model.ExitError, errText: withFallback(text, "plan", res.ExitCode), toolText: fromTool}
 	}
 	exit := res.ExitCode
 
@@ -191,7 +203,7 @@ func toolFailure(ctx context.Context, step string, res ProcResult, err error) (u
 	case err != nil:
 		return unitResult{exitCode: model.ExitError, errText: "The runner could not start " + step + "."}, true
 	case res.ExitCode != 0:
-		return unitResult{exitCode: model.ExitError, errText: withFallback(stderrErrors(res.Stderr), step, res.ExitCode)}, true
+		return unitResult{exitCode: model.ExitError, errText: withFallback(stderrErrors(res.Stderr), step, res.ExitCode), toolText: true}, true
 	}
 	return unitResult{}, false
 }

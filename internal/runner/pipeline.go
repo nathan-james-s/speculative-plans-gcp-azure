@@ -19,6 +19,7 @@ import (
 	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/model"
 	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/redact"
 	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/sourcecheck"
+	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/sourcecheck/rules"
 )
 
 // maxErrorText caps tool error text in output, after redaction.
@@ -77,6 +78,9 @@ type pipeline struct {
 	// targets are the dependency targets of the planned units and of every
 	// dependency block in the bundle, by bundle-relative directory.
 	targets map[string]*depTarget
+	// depInputs are, by unit, the inputs that may set its variables from
+	// dependency outputs, as the source check worked them out (sensitive.go).
+	depInputs map[string][]rules.DependencyInput
 }
 
 // stop ends the pipeline early with an outcome. It is not an error: the outcome is
@@ -413,6 +417,15 @@ func (p *pipeline) sourceCheck() *stop {
 	if !res.OK() {
 		return denied(apierr.CheckSourcePolicy, findingsMessage(res.Findings))
 	}
+	// Which variable each Terragrunt input sets from which dependency outputs,
+	// for the rule on sensitive outputs (sensitive.go). Read now, while the
+	// bundle holds only what was submitted.
+	inputs, err := sourcecheck.DependencyInputs(p.root)
+	if err != nil {
+		p.log.Error("mapping dependency inputs", "error", err)
+		return denied(apierr.CheckSourcePolicy, "The source check could not complete, so the bundle is denied.")
+	}
+	p.depInputs = inputs
 	return nil
 }
 

@@ -171,7 +171,13 @@ func (p *pipeline) redactionFailed(ctx context.Context, err error) model.RunOutc
 // generated configuration conflicts with itself), and that configuration is
 // what a developer needs to fix, so the file and the schemas are read whenever
 // init succeeded.
-func (p *pipeline) generateUnit(ctx context.Context, u *unitRun, file string) (unitResult, []byte, error) {
+func (p *pipeline) generateUnit(ctx context.Context, u *unitRun, file string) (finished unitResult, generated []byte, generatedErr error) {
+	defer func() {
+		finished = p.afterUnit(u, finished)
+		if finished.denied != nil {
+			generated, generatedErr = nil, nil
+		}
+	}()
 	if r, done := p.checkGenerated(ctx, u); done {
 		return r, nil, nil
 	}
@@ -205,10 +211,11 @@ func (p *pipeline) generateUnit(ctx context.Context, u *unitRun, file string) (u
 		return unitResult{exitCode: model.ExitError, errText: overlongError(events.overlong)}, nil, nil
 	case res.ExitCode != model.ExitNoChanges && res.ExitCode != model.ExitChanges:
 		text := strings.Join(events.errors, "\n\n")
+		fromTool := false
 		if text == "" {
-			text = stderrErrors(res.Stderr)
+			text, fromTool = stderrErrors(res.Stderr), true
 		}
-		result = unitResult{exitCode: model.ExitError, errText: withFallback(text, "plan", res.ExitCode)}
+		result = unitResult{exitCode: model.ExitError, errText: withFallback(text, "plan", res.ExitCode), toolText: fromTool}
 	default:
 		planned = true
 		result.exitCode = res.ExitCode

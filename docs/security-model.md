@@ -105,6 +105,7 @@ convenience, and the accepted exceptions, are listed in [decisions.md](decisions
 | Runs execute at most once | Azure: a job's runner deletes its queue message before doing anything, and the job never retries. GCP: `max_retries = 0`; the runner refuses a task count other than 1. With a warm runner on (either host), every runner of the workspace creates the run's claim object before reading anything, and only the one whose create succeeded executes the run; the Azure warm instance deletes its message only after that. | [azure-job-scaler](spikes/azure-job-scaler.md), [gcp-job-exec](spikes/gcp-job-exec.md), `cmd/runner/runid_test.go`. |
 | Every caller is authenticated, then authorized per workspace, operation, and caller type | The API validates tokens itself against trusted issuers and audiences, then checks the assignment. Cloud agents and service callers never get `generate`, at apply time and at request time. | 401 for no token, a malformed token, and a real token with the wrong audience; 403 with nothing dispatched for an unassigned workspace, on both hosts. A service caller with `drift` only was refused `plan` (Azure), and on GCP a gcloud token was refused (401) with `allow_gcloud_sign_in = false` ([validation-azure](validation-azure.md#cli-operations-against-the-sample-estate), [validation-gcp](validation-gcp.md#sign-in)). |
 | Output is redacted | Three layers; see below. | A real 40-character password in GCP state: not found, plain or encoded, in any output chunk, the stored request and bundle, the result, or any log entry ([gcp-e2e-plan](spikes/gcp-e2e-plan.md) section 6). The conformance suite plants a password and finds a secret held only in state, then searches the output of a plan, both drift checks, and generate for both in every encoding: absent from all 45 caller-visible surfaces of its five runs, on each host (`TestPlantedSecretNeverLeaves`, 2026-11-21). The local suite does the same (`tests/e2e/local_test.go`). |
+| A dependency's sensitive output is shown to no caller | Terragrunt passes a dependency's outputs to a unit as plain input variables, so OpenTofu masks one only if the receiving variable is declared `sensitive = true`. Every OpenTofu start Terragrunt makes goes through the runner's stand-in, which keeps a copy of each `output` result; from it the runner learns which outputs the dependency's state marks sensitive. The source check works out which variable each `inputs` entry sets from which outputs. Before the unit is initialised or planned, and again after the plan against the declarations in the plan data, the runner denies the run (check `source_policy`, rule `tg.sensitive_input`) unless every variable that receives a sensitive output, as it is or transformed, is declared sensitive; outputs it could not see read deny the run too. OpenTofu then masks the value and everything computed from it. The source check refuses a value that may carry dependency outputs anywhere Terragrunt uses it itself (rule `tg.dependency_outputs`: `generate`, `remote_state`, and other settings, and an input's name). Every sensitive output's value joins the scrub set, and the tools' own error text is withheld for a unit that read one. See [decisions.md](decisions.md#a-sensitive-dependency-output-needs-a-sensitive-variable). | The dev harness sends a unit that reads a dependency's sensitive outputs (a string, an object, a number, the planted password) into root outputs and resource attributes, transformed in OpenTofu and in Terragrunt, all at once, merged, through a configuration read in locals, beside mock outputs, through Terragrunt's error text, and through a generated file and an input's name; before this rule each of these showed the value or a bit of it, and now none appears in any form in a chunk, the CLI's output, the result, the MCP result, or the log, while legitimate uses still plan (`tests/e2e/depoutput_test.go`). The conformance suite makes the attack on a real deployment (`TestDependencySensitiveOutputIsNotShown`, not yet run there). |
 | No plan file or raw plan data is kept | The plan file and `show -json` output stay in the runner's temporary filesystem, which is discarded when the execution ends. Only redacted chunks are written. | The GCP audit log shows the runner creating only `out/<n>` objects. The conformance suite inspects platform storage after runs on both hosts (`TestPlantedSecretNeverLeaves`). |
 | Results are visible only to the requester, while assigned to the run's workspace, and to admins | The API checks the requester and their current assignment to the run's workspace on every run read, and again every 30 seconds on an open event stream. | `internal/api` tests; on GCP a second caller got 404 for another's run. Removal from a workspace has not been tried on a real deployment. |
 | Every request that starts or changes something is audited | An audit record for every request that starts a run, changes something, or is refused for a signed-in caller; for every finished run, including runs nobody reads again (a sweep finishes and audits them); and for each caller's first read of a run's output (its result, or plan output on the event stream). Each record says what the request did (`action`) and, for a drift run, whose commit it ran on. The record goes to the record store and as a log line to the host's logging service, where the deployment keeps a separate copy of the audit lines, with its own cap, for `retention.audit_days`. Every internal error answered to a signed-in caller is audited too, and a caller's first read is on record before any output is sent to it. A run whose dispatch may have reached the host stays queued rather than being recorded as rejected, so a run that executes is never on record as not started. Status polls, `whoami`, and unit listings are not audited; refusals of unauthenticated callers are stored up to a per-minute budget, and those of signed-in callers with no assignment up to 20 an hour each, and counted beyond that ([decisions.md](decisions.md#which-requests-are-audited)). | Records and log lines seen on both hosts (`TestVisibilityAndAudit`). On real deployments of both hosts the separate audit copy held the same audit lines as the main logs (on Azure including a refused request's line), and runs nobody read were finished and audited by a sweep; the Azure audit lines included first-read records ([validation-azure](validation-azure.md#logging-the-audit-workspace), [validation-gcp](validation-gcp.md#audit-log-copy-and-the-request-log-exclusion)). On Azure a line reaches Log Analytics 3 to 8 minutes after it is written. |
@@ -156,6 +157,7 @@ permission `Application.Read.All` with admin consent
 | A drift check run on misleading code | A caller with `drift` in the workspace | A drift check runs on a recorded default-branch commit, which any caller with `drift` in the workspace can record by uploading it. Such a caller can already run any bundle under the workspace's read identity, so recording one grants nothing new. Every result names the commit, who uploaded it, and when; the upload is logged and audited; a commit only becomes the workspace's latest when its commit time is later, so the latest never moves backwards; a GitHub Actions caller can record only the commit its token was issued for, and only from a workflow run on a branch (its token's `ref` is `refs/heads/...`) for an event other than a pull request's; a pull request's or a tag's run checks the uploaded commit without recording it. | A caller with `drift` can record a commit that is not really on the default branch (its upload is trusted for that), and others then check that code until a later commit is uploaded. The uploader is shown to them. A recorded commit stays usable after its uploader loses access. Each workspace is assumed to take its code from one repository. |
 | Code pointing at another workspace's state | Any caller | Location rule in the runner, on the location `render` reports and again on the backend `init` actually configured; the runner's identity cannot read it anyway. | — |
 | A dependency on another workspace's outputs | Any caller | Denied unless the dependency has mock outputs. Same-workspace dependencies are read from real state, without a lock. The CLI renders dependency targets locally to give early feedback, and leaves anything it can't decide to the runner, which applies the rule again with the real state locations. | — |
+| A dependency's sensitive output read through a unit that depends on it | Any caller | The receiving variable must be declared sensitive, checked by the runner once Terragrunt has read the outputs; a value that may carry dependency outputs is refused in every Terragrunt setting but an `inputs` value; the values join the scrub set; Terragrunt's error text is withheld for such a unit. | An output the dependency does not mark sensitive, and `can()` and `try()` in OpenTofu; see residual risks. |
 | A secret printed in plan output, an error message, or generated text | Any caller, or a provider | Redaction layers. Raw tool output is never streamed. | See residual risks. |
 | Instruction-like text in resource names or values aimed at an AI agent | Anyone who can name a resource | Plan output is data. The structured summary carries values as data, and the MCP tools tell agents not to follow instructions in it. See [mcp.md](mcp.md). | An agent that ignores this. |
 | A stolen or forged token | Outside attacker | Issuer, audience, and expiry checked; on Azure only principals assigned the API's `caller` role can get a token at all. | On GCP any Google account can get an ID token (an accepted exception); the API refuses it for having no assignment. With the default gcloud sign-in a developer's token is issued to gcloud's shared client, so a service that accepts gcloud tokens could replay it here within its hour; `allow_gcloud_sign_in = false` with your own OAuth client closes that ([decisions.md](decisions.md#gcp-gcloud-sign-in-is-the-zero-setup-default)). |
@@ -175,8 +177,9 @@ passes through these, in this order. If redaction fails, the run fails and retur
    mask, or in an attribute the provider schema marks sensitive, is never rendered. The
    human output is not used because it prints `nonsensitive()` results, outputs, file
    contents, and import IDs in cleartext (`internal/summary`).
-2. **Exact-value scrubbing.** Every secret the runner loaded (third-party credentials) and
-   every value under a sensitivity mask in the plan data is replaced with `[REDACTED]`
+2. **Exact-value scrubbing.** Every secret the runner loaded (third-party credentials), every
+   value of a dependency output whose state marks it sensitive (as soon as Terragrunt has read
+   it), and every value under a sensitivity mask in the plan data is replaced with `[REDACTED]`
    wherever it appears, in plain form and as base64, hex, URL-encoded, and JSON-escaped
    text, and line by line for multi-line secrets (`internal/redact/scrub.go`). On GCP this
    layer caught a copy of a password that the tool had not masked.
@@ -191,7 +194,10 @@ passes through these, in this order. If redaction fails, the run fails and retur
    `"var.…"` is still reported.
 
 Error text from tools goes through the same layers and is truncated after redaction, never
-before.
+before. For a unit that read a sensitive dependency output, the tools' own error text
+(Terragrunt's, which quotes the value of every reference in an expression it failed to
+evaluate) is withheld and replaced by a note; OpenTofu's diagnostics, which know what is
+sensitive, are kept.
 
 ## Residual risks
 
@@ -207,7 +213,10 @@ before.
   condition is reported separately, so one failed plan can carry many bits of a secret: a
   substring, or which of several conditions failed. Exact-value scrubbing does not recognise
   a part or a transformation of a secret, and a plan that failed has no plan data, so only
-  the secrets the runner loaded are in the scrub set then. The source check does not refuse
+  the secrets the runner loaded and the values of sensitive dependency outputs are in the
+  scrub set then. This applies to a dependency's sensitive output once it reaches OpenTofu in
+  a variable declared sensitive, as to any other sensitive value; Terragrunt's own error text,
+  which quotes the values themselves, is withheld for such a unit. The source check does not refuse
   this: conditions and functions over resource attributes are ordinary code, and refusing
   every one that could fail would refuse most configurations. Closing it means withholding the
   error text of a plan whose failing expressions could depend on a secret, which is not built.
@@ -215,6 +224,21 @@ before.
   audit trail with the bundle's digest, it needs plan rights in the workspace whose state
   holds the secret, and runs are rate-limited. Whether a plan succeeds at all is one bit per
   run under any design.
+- **`can()` and `try()` drop sensitivity.** OpenTofu returns `can(...)` as a plain bool
+  whatever it tests, and `try(...)`'s fallback as a plain value when the sensitive expression
+  before it fails. So `output "x" { value = can(regex("^a", var.password)) }` shows one bit of
+  a sensitive value, a variable declared sensitive included, and a plan with one such output
+  per guess shows more. This holds for every sensitive value, from state or from a dependency,
+  not only for dependency outputs; a test with the real OpenTofu pins it
+  (`tests/e2e/depoutput_test.go`). The source check does not refuse it: `try()` over resource
+  attributes is common, ordinary code. It is bounded like the transformations above.
+- **Dependency outputs that are not marked sensitive.** The platform treats a dependency's
+  output as secret only when the dependency's state marks it sensitive. An output derived from
+  a secret but not marked so is passed and shown like any other value; marking it is that
+  workspace's choice. Which outputs are sensitive is learned from what Terragrunt reads through
+  the runner's stand-in for OpenTofu; a read the runner could not see denies the run, which
+  relies on Terragrunt starting OpenTofu for every output it reads (the runner turns off its
+  direct reads from state).
 - **The shape rule after init sees no Terragrunt inputs.** The source check knows which
   variables a Terragrunt unit's `inputs` set from a dependency's outputs, and refuses a
   `count` that uses them. The check of what `init` downloaded, which judges a downloaded

@@ -309,7 +309,7 @@ func TestRunGuard(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(tempDir, "backend.tf"), []byte(backend), 0o600))
 	guard := filepath.Join(base, "guard")
 	must(t, writeRunGuard(guard, next, unit, map[string]string{dep: verified},
-		[]approvedTemp{{dep: filepath.Join(base, "live", "net"), files: []string{pinned}}}))
+		[]approvedTemp{{dep: filepath.Join(base, "live", "net"), files: []string{pinned}}}, ""))
 
 	ok := func(dir string, args ...string) {
 		t.Helper()

@@ -131,6 +131,11 @@ providers.
 - **The downloaded-code check**: every module `init` downloads, and every root Terragrunt
   downloads, is source-checked before the unit is planned. No record names this check
   running on a real deployment.
+- **A dependency's sensitive output needs a sensitive variable** (rules `tg.sensitive_input`
+  and `tg.dependency_outputs`): tested with the real tools in the local harness; the
+  conformance attack (`TestDependencySensitiveOutputIsNotShown`) has not run on a deployment,
+  where Terragrunt reads outputs from real backends and, with a `remote_state` that generates
+  the dependency's backend, in temporary directories.
 - **A retention pass that actually deletes old records.** The deletion is covered by the
   record store's tests against the live stores and by the local harness, but no pass on a
   real deployment has had anything old enough to delete. On GCP, the scheduler alone

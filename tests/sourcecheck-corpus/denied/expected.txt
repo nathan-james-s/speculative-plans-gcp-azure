@@ -303,3 +303,15 @@ tf-sensitive-shape-evasion-tg-include-input tf.sensitive_shape
 tf-sensitive-shape-evasion-tg-source-module tf.sensitive_shape
 tf-sensitive-shape-evasion-tg-generate tf.sensitive_shape
 tf-sensitive-shape-evasion-tg-get-env-input tf.sensitive_shape
+tg-dependency-outputs-generate-disable tg.dependency_outputs
+tg-dependency-outputs-generate-disable-conditional tg.dependency_outputs
+tg-dependency-outputs-input-name tg.dependency_outputs
+tg-dependency-outputs-input-name-template tg.dependency_outputs
+tg-dependency-outputs-inputs-for-expression tg.dependency_outputs
+tg-dependency-outputs-merge-for-expression tg.dependency_outputs
+tg-dependency-outputs-read-config-local tg.dependency_outputs
+tg-dependency-outputs-include-exposed tg.dependency_outputs
+tg-dependency-outputs-include-local-read tg.dependency_outputs
+tg-dependency-outputs-remote-state-disable-init tg.dependency_outputs
+tg-dependency-outputs-json-syntax tg.dependency_outputs
+tg-dependency-outputs-mock-outputs-read-config tg.dependency_outputs

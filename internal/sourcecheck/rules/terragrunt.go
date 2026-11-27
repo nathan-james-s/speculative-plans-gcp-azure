@@ -38,8 +38,9 @@ var tgAllowedAttrs = setOf("inputs", "prevent_destroy", "terraform_version_const
 type tgInfo struct {
 	f            *File
 	locals       []*Attr
-	includes     []*Attr // path arguments of include blocks
-	sources      []*Attr // terraform.source
+	includes     []*Attr  // path arguments of include blocks
+	includeNames []string // the label of each of includes
+	sources      []*Attr  // terraform.source
 	dependencies []*Block
 	depPaths     []*Attr // dependencies.paths
 	generates    []*Block
@@ -99,6 +100,7 @@ func (b *bundle) tgInfos() (map[string]*tgInfo, []string) {
 // reaches is checked once in its own directory.
 func (b *bundle) terragruntContexts() []tgCtx {
 	infos, names := b.tgInfos()
+	b.tgInfo = infos
 	var done, queue []tgCtx
 	seen := map[[5]string]bool{}
 	reached := map[string]bool{}
@@ -201,6 +203,11 @@ func (b *bundle) tgStructure(f *File) *tgInfo {
 			ia := b.tgSimple(f.Path, blk, setOf("path", "expose", "merge_strategy"))
 			if a := ia["path"]; a != nil {
 				info.includes = append(info.includes, a)
+				label := ""
+				if len(blk.Labels) > 0 {
+					label = blk.Labels[0]
+				}
+				info.includeNames = append(info.includeNames, label)
 			} else {
 				add(line, PathTarget, "include needs a path")
 			}
@@ -432,6 +439,7 @@ func (b *bundle) tgContext(info *tgInfo, s *scope) (includes, reads []string) {
 		b.rsGenerate(f.Path, g, s)
 	}
 	if f.Kind.IsTerragrunt() {
+		b.tgDependencyOutputs(info, s)
 		b.unitInputsFor(info, s)
 	}
 	return includes, reads

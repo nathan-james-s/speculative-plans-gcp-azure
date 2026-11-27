@@ -77,6 +77,15 @@ const (
 	TGErrors          = "tg.errors"
 	TGDependencyMocks = "tg.dependency_mocks"
 	TGStackPath       = "tg.stack_path"
+	// TGDependencyOutputs: a value that may carry a dependency's outputs is used
+	// in a Terragrunt setting other than an inputs value (a generate or
+	// remote_state argument, an input's name, ...), where Terragrunt uses it
+	// itself and OpenTofu can't mask it (depoutputs.go).
+	TGDependencyOutputs = "tg.dependency_outputs"
+	// TGSensitiveInput: a variable that a Terragrunt input sets from an output a
+	// dependency's state marks sensitive is not declared sensitive. The runner
+	// applies it once it has read the outputs (internal/runner/sensitive.go).
+	TGSensitiveInput = "tg.sensitive_input"
 )
 
 // Source rules.

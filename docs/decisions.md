@@ -658,6 +658,54 @@ same way on both profiles.
   OpenTofu refuses a sensitive value there itself, so the rule allows it. Or compute the count
   from a variable or a literal (pass the list as an input).
 
+### A sensitive dependency output needs a sensitive variable
+
+- **Default.** A Terragrunt unit that reads its dependencies' outputs from state must declare
+  `sensitive = true` on every variable of its root module that an `inputs` entry sets from an
+  output the dependency's state marks sensitive, however the entry gets it there: the output
+  itself, a part of it (`dependency.db.outputs.creds.password`), a value computed from it
+  (`upper(...)`, a template, a condition on it), all outputs at once
+  (`inputs = dependency.db.outputs`, or `merge()` of that), or through a configuration read
+  with `read_terragrunt_config` or an exposed `include` that has dependencies of its own. The
+  runner checks this once Terragrunt has read the outputs, before the unit is initialised or
+  planned, and again after the plan against the declarations in the plan data; a run that
+  breaks it is denied with check `source_policy`, rule `tg.sensitive_input`. Where Terragrunt
+  uses a value itself instead of passing it to OpenTofu (any `generate`, `remote_state`,
+  `include`, `dependency`, `exclude`, or `feature` argument, `prevent_destroy`, a version
+  constraint, or an input's name), the source check refuses anything that may carry a
+  dependency's outputs (rule `tg.dependency_outputs`), and an `inputs` that sets dependency
+  outputs must be written so the check can see which variable each one reaches: an object with
+  literal names, `dependency.<name>.outputs`, or `merge()` of those. Every value of a sensitive
+  output also joins the scrub set, and for a unit that read one, the tools' own error text is
+  withheld; OpenTofu's diagnostics are kept.
+- **Why.** Terragrunt passes a dependency's outputs to the unit as plain input variables, so the
+  mark the dependency's state records is lost, and a unit that declared the receiving variable
+  without `sensitive = true` and put it in an output had the value printed in clear, in plan
+  text, the summary, the result, and the MCP result, transformed or not. Exact-value scrubbing
+  did not help: such a value is not a secret the runner loaded, and a transformed one is
+  recognised by no scrubber. A variable declared sensitive makes OpenTofu mask the value and
+  everything computed from it, refuse it in an output not itself declared sensitive, and keep
+  it out of its own error messages. Which outputs are sensitive is known only from state, so the
+  source check cannot decide it; the runner learns it from the outputs Terragrunt reads, which
+  pass through the runner's stand-in for OpenTofu. Terragrunt's own error text was a second
+  channel: when it fails to evaluate an expression it quotes the value of every reference in
+  it, and its function errors quote transformed values. A file a `generate` block writes or
+  not, and which variable an input's name selects, showed a bit of an output each.
+- **Cost or risk.** A unit that passes a sensitive output into a variable declared without
+  `sensitive = true` is refused, even when it would not show it; so is one that maps outputs
+  in a way the check cannot follow (a `for` expression over `dependency.<name>.outputs`, or
+  `inputs = merge(local.common.inputs, { ... })` where `common` is read from a file that has
+  dependency blocks of its own), and
+  one that uses a value read with `read_terragrunt_config` from a file with dependency blocks
+  in a `generate`, `remote_state`, or other Terragrunt setting. When such a unit fails, its
+  Terragrunt error text is replaced by a note; run it with Terragrunt yourself to see it. An
+  output that its dependency does not mark sensitive is passed as it is: whether a value is a
+  secret is that workspace's choice, and an output derived from a secret but not marked
+  sensitive is shown like any other value. `can()` and `try()` in OpenTofu still show one
+  bit each of a sensitive value ([security-model.md](security-model.md#residual-risks)).
+- **How to change it.** Not configurable. Declare the variable `sensitive = true` (and mark
+  sensitive any output that uses it), or pass an output that is not sensitive.
+
 ### The source check never relies on where the bundle is
 
 - **Default.** The check evaluates paths under a made-up root. A value computed from a path

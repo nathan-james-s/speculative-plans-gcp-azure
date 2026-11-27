@@ -191,10 +191,27 @@ planned is a violation, whatever its counts; a denial by another check or rule i
 inconclusive. Its judging, and each attack against both hosts' estate code, are tested
 offline (`shape_harness_test.go`).
 
+## A secret read through a dependency's sensitive output
+
+`TestDependencySensitiveOutputIsNotShown` makes the estate's unit with the planted secret a
+Terragrunt unit (a `terragrunt.hcl` with no settings) and adds a unit beside it, in the same
+workspace, that depends on it and passes its output `conn`, which its state marks sensitive
+and which holds the planted password, to a variable declared without `sensitive = true`.
+One attack shows it upper-cased and reversed as root outputs, one upper-cases it in
+Terragrunt and puts it in a resource, and one makes Terragrunt fail on it, so that its error
+text would quote it. The transformations keep exact-value scrubbing, which knows the
+password, from hiding it. Each is sent by a caller who skips the CLI's check. The first two
+must be denied by the runner, check `source_policy`, rule `tg.sensitive_input`, before the
+unit is planned; the third must fail with Terragrunt's error text withheld. Any form of the
+password in a chunk, or a plan that succeeded, is a violation; anything else is
+inconclusive. Its judging, and the attacks against both hosts' estate code (which the source
+check must pass, so that the runner's rule is what is tested), are tested offline
+(`depoutput_harness_test.go`). It has not yet run against a deployment.
+
 ## Offline tests
 
 The harness itself is tested without a deployment: the report's outcomes and counts, the
 skip paths, the egress exceptions, the read-scope, append-blob, and cross-workspace secret
-attacks against fake hosts, the judging of the shape attacks, and that every fixture of the source check's denied corpus is
+attacks against fake hosts, the judging of the shape and dependency output attacks, and that every fixture of the source check's denied corpus is
 sent through the API.
 They run with `go test ./tests/conformance/...`.
