@@ -212,3 +212,40 @@ run "no_registry_rights_needed_without_the_mirror" {
     error_message = "missing actions: ${jsonencode(output.missing_actions)}"
   }
 }
+
+# The platform's container, table, and queues are created through Azure
+# Resource Manager, and the apps and jobs join the environment: a role that
+# grants storage accounts and Container Apps but not these is refused, naming
+# exactly them.
+run "storage_children_and_environment_join_are_checked" {
+  command = plan
+
+  variables {
+    enforce = false
+  }
+
+  override_data {
+    target = data.azapi_resource_action.permissions
+    values = { output = { value = [{ actions = ["*"], notActions = [
+      "Microsoft.Storage/storageAccounts/blobServices/*",
+      "Microsoft.Storage/storageAccounts/tableServices/*",
+      "Microsoft.Storage/storageAccounts/queueServices/*",
+      "Microsoft.App/managedEnvironments/join/action",
+    ] }] } }
+  }
+  override_data {
+    target = data.msgraph_resource.deployer
+    values = { output = { type = "#microsoft.graph.user" } }
+  }
+  expect_failures = [check.user_deployer_can_register_apps]
+
+  assert {
+    condition = toset(output.missing_actions) == toset([
+      "Microsoft.App/managedEnvironments/join/action",
+      "Microsoft.Storage/storageAccounts/blobServices/containers/write",
+      "Microsoft.Storage/storageAccounts/tableServices/tables/write",
+      "Microsoft.Storage/storageAccounts/queueServices/queues/write",
+    ])
+    error_message = "missing actions: ${jsonencode(output.missing_actions)}"
+  }
+}

@@ -77,9 +77,12 @@ READMEs ([azure-platform](../modules/azure-platform/README.md),
 
 The root's preflight ([`deploy/azure/preflight/main.tf`](../deploy/azure/preflight/main.tf))
 runs at plan time, before anything is created. It reads your effective permissions on the
-subscription and fails with the list of missing actions, checks the Graph permission of a
-service principal deployer, warns a user deployer that it cannot check app registration, and
-warns when the subscription already has a Container Apps environment. On the hardened profile
+subscription and fails with the list of missing actions: one for each kind of resource the
+root and its modules create, down to the storage container, table, and queues and joining
+the Container Apps environment (a repository test fails when a module adds a resource type
+the list does not cover). It also checks the Graph permission of a service principal
+deployer, warns a user deployer that it cannot check app registration, and warns when the
+subscription already has a Container Apps environment. On the hardened profile
 it also checks that the proxy VM's size is offered to the subscription in the region and has
 free vCPU quota (see [The hardened profile](#the-hardened-profile)).
 
@@ -140,7 +143,10 @@ docker inspect --format '{{index .RepoDigests 0}}' <registry>.azurecr.io/specpla
 docker inspect --format '{{index .RepoDigests 0}}' <registry>.azurecr.io/specplan/runner:<tag>
 ```
 
-`make images` builds for `linux/amd64` with the tool versions in `versions.env`. Then set:
+`make images` builds for `linux/amd64` with the tool versions in `versions.env`, and tags
+the images with `REGISTRY` (`TAG` defaults to `dev`). Always set `REGISTRY` to your own
+registry: without it the images are tagged `localhost/specplan/planapi` and
+`localhost/specplan/runner`, which name no one's registry. Then set:
 
 ```hcl
 images = {
@@ -882,9 +888,11 @@ Things to know:
   `Standard_D1pls_v7` (31.61 USD a month), not `Standard_A1_v2`: that size's family has quota
   there, but the SKU list marks the size `NotAvailableForSubscription` in East US, and the
   preflight skips sizes that are not offered.
-- **Rights.** The deployer also needs to create networks and VMs, write tags (the proxy's OS
-  disk is tagged through the tags API), and create management locks (the audit data's
-  locks); Owner includes all of it, and the preflight checks it.
+- **Rights.** The deployer also needs to create networks, network interfaces, and VMs, and
+  the VM's OS disk, which Azure creates and deletes with the VM; write tags (the proxy's OS
+  disk is tagged through the tags API); and create and delete management locks (the audit
+  data's locks, which you remove before a destroy). Owner includes all of it, and the
+  preflight checks it.
 - **Audit data can't be destroyed by accident.** The audit workspace and the `records` table
   carry delete locks that Terraform won't remove; see [Destroy](#destroy).
 - **Cost.** About 30 USD a month at idle with the default VM size, almost all of it fixed; see

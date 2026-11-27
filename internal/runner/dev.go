@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/cloud/iface"
@@ -133,7 +134,15 @@ type DevHarness struct {
 	// ClaimRetry is the wait before a held run's second claim attempt
 	// (ClaimHeld); zero means one second.
 	ClaimRetry time.Duration
-	Log        *slog.Logger
+	// BeforeRemove, for tests only, is called with each run's ID and working
+	// directory once the pipeline is done with it and before the directory is
+	// removed, so that a test can check what the run left there (its state
+	// copies, for one), which is gone by the time the run's result is read.
+	// It is called only inside a test binary (testing.Testing): nothing
+	// outside tests sets it (cmd/planapi does not, and no setting or variable
+	// does), and a deployed runner does not use the dev harness at all.
+	BeforeRemove func(runID, workDir string)
+	Log          *slog.Logger
 }
 
 func (h *DevHarness) log() *slog.Logger {
@@ -244,6 +253,9 @@ func (h *DevHarness) execute(ctx context.Context, workspace, runID string) {
 		return
 	}
 	defer func() {
+		if h.BeforeRemove != nil && testing.Testing() {
+			h.BeforeRemove(runID, workDir)
+		}
 		if err := os.RemoveAll(workDir); err != nil {
 			log.Error("dev harness: removing the working directory", "error", err)
 		}

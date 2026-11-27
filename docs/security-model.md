@@ -183,7 +183,11 @@ passes through these, in this order. If redaction fails, the run fails and retur
    configuration, from a directory outside the bundle and with in-file allow comments
    ignored, so a `.gitleaks.toml` or `.gitleaksignore` in a bundle has no effect (and is
    denied by the source check anyway). Anything it finds is added to the scrub set and the
-   text is scrubbed again.
+   text is scrubbed again. One form is never reported: a bare reference to an input
+   variable assigned to a secret-looking name (`admin_password = var.vm_admin_password`),
+   which is what generated configuration writes in place of a sensitive attribute. It is
+   an expression, not a value: OpenTofu shows every string value in quotes, and a quoted
+   `"var.…"` is still reported.
 
 Error text from tools goes through the same layers and is truncated after redaction, never
 before.

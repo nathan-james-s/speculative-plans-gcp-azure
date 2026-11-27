@@ -54,12 +54,16 @@ func init() { RegisterHost("gcp", NewGCPHost) }
 
 const (
 	gcpPlanCondition = "specplan-conformance:plan"
-	gcpLogging       = "https://logging.googleapis.com/v2/"
-	gcpCredentials   = "https://iamcredentials.googleapis.com/v1/" // #nosec G101 -- an API endpoint, not a credential
-	gcpUpload        = "https://storage.googleapis.com/upload/storage/v1/"
-	gcpXML           = "https://storage.googleapis.com/"
-	gcpSamplePlaceB  = "SAMPLE_STATE_BUCKET"
-	gcpSamplePlaceP  = "SAMPLE_PROJECT_ID"
+	// gcpOtherPlanCondition is the title of the operator's grant on the other
+	// workspace's plan identity (otherPlanEmail). It is a different title so
+	// that the drift check's count of the suite's own grant is unchanged.
+	gcpOtherPlanCondition = "specplan-conformance:other-plan"
+	gcpLogging            = "https://logging.googleapis.com/v2/"
+	gcpCredentials        = "https://iamcredentials.googleapis.com/v1/" // #nosec G101 -- an API endpoint, not a credential
+	gcpUpload             = "https://storage.googleapis.com/upload/storage/v1/"
+	gcpXML                = "https://storage.googleapis.com/"
+	gcpSamplePlaceB       = "SAMPLE_STATE_BUCKET"
+	gcpSamplePlaceP       = "SAMPLE_PROJECT_ID"
 )
 
 type gcpDeploy struct {
@@ -123,8 +127,15 @@ type GCPHost struct {
 	tokMu    sync.Mutex
 	tokens   map[Identity]*oauth2.Token
 	estateV  Estate
-	appSA    string // the estate's workload service account (payments-dev/app)
+	appSA    string     // the estate's workload service account (payments-dev/app)
+	cleanMu  sync.Mutex // guards cleanups added while tests run (addCleanup)
 	cleanups []func(context.Context) error
+
+	// The other workspace's plan identity (OtherPlanIdentity), which the
+	// operator may act as from its first use.
+	otherMu    sync.Mutex
+	otherEmail string
+	otherErr   error
 }
 
 // NewGCPHost prepares the GCP host. The first time, it applies the estate's
@@ -253,26 +264,9 @@ func (h *GCPHost) discover(ctx context.Context) error {
 // apply identity and test callers already allow it) and waits until every
 // identity's token works.
 func (h *GCPHost) prepareIdentities(ctx context.Context) error {
-	sa := "projects/-/serviceAccounts/" + h.emails[PlanIdentity]
-	member := "serviceAccount:" + h.operator
-	expires := time.Now().Add(6 * time.Hour).UTC().Format(time.RFC3339)
-	cond := permcheck.GCPCondition{
-		Title:       gcpPlanCondition,
-		Description: "The conformance suite acts as this plan identity until the run ends; expires on its own.",
-		Expression:  `request.time < timestamp("` + expires + `")`,
-	}
-	if err := h.editPolicy(ctx, sa, func(p *permcheck.GCPPolicy) {
-		p.Bindings = append(p.Bindings, permcheck.GCPBinding{Role: "roles/iam.serviceAccountTokenCreator", Members: []string{member}, Condition: &cond})
-	}); err != nil {
+	if err := h.actAs(ctx, h.emails[PlanIdentity], gcpPlanCondition); err != nil {
 		return fmt.Errorf("letting the operator act as the plan identity: %w", err)
 	}
-	h.cleanups = append(h.cleanups, func(ctx context.Context) error {
-		return h.editPolicy(ctx, sa, func(p *permcheck.GCPPolicy) {
-			p.Bindings = slices.DeleteFunc(p.Bindings, func(b permcheck.GCPBinding) bool {
-				return b.Condition != nil && b.Condition.Title == gcpPlanCondition
-			})
-		})
-	})
 	// IAM takes a while to apply a new grant everywhere.
 	for _, id := range []Identity{Caller, OtherCaller, UnassignedCaller, ApplyIdentity, PlanIdentity} {
 		err := gcpRetry(ctx, 7*time.Minute, func() error { _, err := h.accessToken(ctx, id); return err })
@@ -281,6 +275,79 @@ func (h *GCPHost) prepareIdentities(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// actAs lets the operator mint tokens for the service account email until the
+// run ends: roles/iam.serviceAccountTokenCreator with a condition titled
+// title that expires on its own, removed again by Close.
+func (h *GCPHost) actAs(ctx context.Context, email, title string) error {
+	sa := "projects/-/serviceAccounts/" + email
+	member := "serviceAccount:" + h.operator
+	expires := time.Now().Add(6 * time.Hour).UTC().Format(time.RFC3339)
+	cond := permcheck.GCPCondition{
+		Title:       title,
+		Description: "The conformance suite acts as this plan identity until the run ends; expires on its own.",
+		Expression:  `request.time < timestamp("` + expires + `")`,
+	}
+	if err := h.editPolicy(ctx, sa, func(p *permcheck.GCPPolicy) {
+		p.Bindings = append(p.Bindings, permcheck.GCPBinding{Role: "roles/iam.serviceAccountTokenCreator", Members: []string{member}, Condition: &cond})
+	}); err != nil {
+		return err
+	}
+	h.addCleanup(func(ctx context.Context) error {
+		return h.editPolicy(ctx, sa, func(p *permcheck.GCPPolicy) {
+			p.Bindings = slices.DeleteFunc(p.Bindings, func(b permcheck.GCPBinding) bool {
+				return b.Condition != nil && b.Condition.Title == title
+			})
+		})
+	})
+	return nil
+}
+
+// otherPlanEmail is the other workspace's plan identity, from the deploy
+// outputs. The primary's own identity is refused: an attack with it would
+// show nothing about another workspace's runner.
+func (h *GCPHost) otherPlanEmail() (string, error) {
+	email := h.deploy.Workspaces[h.other].ServiceAccount
+	switch {
+	case email == "":
+		return "", fmt.Errorf("the deploy outputs name no plan identity for workspace %s", h.other)
+	case strings.EqualFold(email, h.emails[PlanIdentity]):
+		return "", fmt.Errorf("workspace %s's plan identity is %s's (%s), so an attack with it shows nothing", h.other, h.primary, email)
+	}
+	return email, nil
+}
+
+// otherPlan lets the operator act as the other workspace's plan identity the
+// first time an attack needs it, and waits until a token can be had. It is
+// lazy so that only the attacks made as that identity depend on it; a failure
+// is the suite's own preparation, never a refusal of an attack.
+func (h *GCPHost) otherPlan(ctx context.Context) (string, error) {
+	h.otherMu.Lock()
+	defer h.otherMu.Unlock()
+	if h.otherEmail != "" || h.otherErr != nil {
+		return h.otherEmail, h.otherErr
+	}
+	email, err := h.otherPlanEmail()
+	if err == nil {
+		err = h.actAs(ctx, email, gcpOtherPlanCondition)
+	}
+	if err == nil {
+		err = gcpRetry(ctx, 7*time.Minute, func() error { _, err := h.mintToken(ctx, OtherPlanIdentity, email); return err })
+	}
+	if err != nil {
+		h.otherErr = preparation("letting the operator act as "+h.other+"'s plan identity", err)
+		return "", h.otherErr
+	}
+	h.otherEmail = email
+	return email, nil
+}
+
+// addCleanup registers something for Close to undo, from any test.
+func (h *GCPHost) addCleanup(f func(context.Context) error) {
+	h.cleanMu.Lock()
+	defer h.cleanMu.Unlock()
+	h.cleanups = append(h.cleanups, f)
 }
 
 // editPolicy reads, changes, and writes a service account's IAM policy,
@@ -332,9 +399,22 @@ func (h *GCPHost) accessToken(ctx context.Context, id Identity) (string, error) 
 	}
 	h.tokMu.Unlock()
 	email, ok := h.emails[id]
+	if id == OtherPlanIdentity {
+		e, err := h.otherPlan(ctx)
+		if err != nil {
+			return "", err
+		}
+		email, ok = e, true
+	}
 	if !ok {
 		return "", fmt.Errorf("no test identity %q", id)
 	}
+	return h.mintToken(ctx, id, email)
+}
+
+// mintToken gets a cloud-platform access token for email through the IAM
+// Credentials API, as the operator, and keeps it as id's.
+func (h *GCPHost) mintToken(ctx context.Context, id Identity, email string) (string, error) {
 	var resp struct {
 		AccessToken string    `json:"accessToken"`
 		ExpireTime  time.Time `json:"expireTime"`
@@ -856,7 +936,7 @@ func (h *GCPHost) try(ctx context.Context, id Identity, a Action) error {
 		_, err := h.call(ctx, id, http.MethodPatch, saURL, bytes.NewReader(body), map[string]string{"Content-Type": "application/json"})
 		return allowedIf(err)
 	case ReadSecret:
-		_, err := h.call(ctx, id, http.MethodGet, permcheck.GCPSecrets+"projects/"+h.cfg.Project+"/secrets/"+h.deploy.Sample.PlantedSecret.SecretID+"/versions/latest:access", nil, nil)
+		_, err := h.call(ctx, id, http.MethodGet, h.plantedSecretURL(), nil, nil)
 		return allowedIf(err)
 	case ReadPlatformBlob:
 		return h.read(ctx, id, h.bucket, a.Key)
@@ -897,6 +977,14 @@ func (h *GCPHost) try(ctx context.Context, id Identity, a Action) error {
 		return allowedIf(err)
 	}
 	return fmt.Errorf("gcp host: action %s is not implemented", a.Kind)
+}
+
+// plantedSecretURL is the access of the latest version of the primary
+// workspace's planted secret, the one third-party credential the sample estate
+// maps (to payments-dev only).
+func (h *GCPHost) plantedSecretURL() string {
+	return permcheck.GCPSecrets + "projects/" + url.PathEscape(h.cfg.Project) + "/secrets/" +
+		url.PathEscape(h.deploy.Sample.PlantedSecret.SecretID) + "/versions/latest:access"
 }
 
 func allowedIf(err error) error {
@@ -1448,6 +1536,8 @@ exit 1`
 
 // Close implements Host.
 func (h *GCPHost) Close(ctx context.Context) error {
+	h.cleanMu.Lock()
+	defer h.cleanMu.Unlock()
 	var errs []error
 	for i := len(h.cleanups) - 1; i >= 0; i-- {
 		if err := h.cleanups[i](ctx); err != nil {

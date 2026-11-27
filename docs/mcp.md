@@ -378,6 +378,12 @@ An internal error is a problem with check `internal` and status 500 that names n
   the workspace, and lists only that workspace's units: those `iac drift` named for it when
   the commit was uploaded. Other workspaces' units in the same commit are never listed, and
   a commit uploaded with `--no-unit-list` lists only the units that were checked.
+  As with `GET /v1/units`, each API instance runs at most two listings per caller at a time,
+  and holds a bounded amount of bundle content for all listings together. A caller's third
+  listing at once, or one that finds no room within 10 seconds, gets 429 `rate_limit`
+  ("Busy"): try again in a moment. A stored bundle over the deployment's bundle limits (for
+  example one uploaded before they were lowered) gets 422 `bundle_validation`, as uploading
+  it again would.
 - `start_full_drift`: input `revision` (optional), `scope`, `workspace`; output `run` and
   `drift_code`. It starts a full drift check (operation `drift_full`) of every unit under
   `scope` in `workspace`, on the workspace's latest recorded default-branch commit or the one

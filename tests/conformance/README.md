@@ -2,9 +2,10 @@
 
 The conformance suite attacks each guarantee of the platform against a live deployment and
 reports every attempt: take a state lock, write state, read state or secrets as a caller,
-leak a planted secret, cross a workspace boundary, escape the egress allowlist, change
-another run's output, read platform data with a plan identity. A guarantee that a test does
-not try to break is not counted as holding.
+leak a planted secret, cross a workspace boundary, read another workspace's secret with a
+runner identity, escape the egress allowlist, change another run's output, read platform
+data with a plan identity. A guarantee that a test does not try to break is not counted as
+holding.
 
 This page is for someone who has deployed the platform
 ([docs/deploy-azure.md](../../docs/deploy-azure.md) or
@@ -118,6 +119,20 @@ the operator's list is empty too. The suite finds the workspace by its role
 (`<name>-plan-scoped-reader-<workspace>-<suffix>` at the subscription). On a deployment with
 no such workspace every row is not testable.
 
+## Another workspace's secret
+
+`TestRunnerReadsOnlyItsOwnWorkspaceSecret` checks, on both hosts, that a runner identity
+reads only the third-party credentials mapped to its own workspace. The sample estate maps
+one secret, the planted one (a Key Vault secret on Azure, a Secret Manager secret on GCP),
+to `payments-dev` only. The primary workspace's plan identity reads it first, as the
+control; then the other workspace's (`network-prod`) plan identity tries to read it with its
+own token and must be refused by access control. The refusal is held only when the control
+succeeded: without it, a refusal could mean the secret is missing or its address wrong. To
+attack as `network-prod`'s identity, the suite trusts its test issuer from that identity on
+Azure, and on GCP lets the operator mint its tokens (a grant whose condition expires on its
+own), the first time the attack runs, and removes either when the run ends. On Azure
+hardened, both reads go through the vault's network rules like the callers' reads below.
+
 ## Plan policy archive
 
 With `plan_policy_bundle.source = "archive"`, `TestPlanPolicyArchiveIsReadOnly` checks, on
@@ -143,8 +158,9 @@ The machine that runs the suite must be in `hardened.operator_cidrs`: the suite 
 platform storage as the operator. From there, platform storage lets a request through to
 access control, so `TestPlatformStoresRefuseOtherNetworks` can't test the network rules,
 and the platform's Key Vault, which admits no operator range, refuses a caller's request
-with its firewall, so the callers' secret reads test the network rules and not the callers'
-permissions. Both are reported inconclusive.
+with its firewall, so the callers' secret reads, and the runners' reads of the planted
+secret, test the network rules and not the identities' permissions. All of these are
+reported inconclusive.
 
 To make both in one run, set `SPECPLAN_AZURE_OUTSIDE_PROXY` to an HTTP proxy
 (`http://<user>:<password>@<host>:<port>`, CONNECT to port 443 is all it needs) at a public
@@ -152,10 +168,10 @@ address outside every operator range. Then:
 
 - `TestPlatformStoresRefuseOtherNetworks` sends its requests through the proxy, and a request
   that gets past the network rules there is a violation;
-- for the callers' secret reads, the suite admits the operator ranges to the vault's network
-  rules for the length of the run, so the request reaches access control, and restores the
-  rules exactly when it ends (an interrupted run leaves them for the next `apply` to put
-  back).
+- for the callers' and runners' secret reads, the suite admits the operator ranges to the
+  vault's network rules for the length of the run, so the request reaches access control,
+  and restores the rules exactly when it ends (an interrupted run leaves them for the next
+  `apply` to put back).
 
 Without the variable the vault is not touched. A small VM with a public address, a CONNECT
 proxy that requires a password, and an inbound rule for your address only is enough; delete it
@@ -164,6 +180,7 @@ after the run.
 ## Offline tests
 
 The harness itself is tested without a deployment: the report's outcomes and counts, the
-skip paths, the egress exceptions, the read-scope and append-blob attacks against fake
-hosts, and that every fixture of the source check's denied corpus is sent through the API.
+skip paths, the egress exceptions, the read-scope, append-blob, and cross-workspace secret
+attacks against fake hosts, and that every fixture of the source check's denied corpus is
+sent through the API.
 They run with `go test ./tests/conformance/...`.

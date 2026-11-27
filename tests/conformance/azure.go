@@ -184,6 +184,12 @@ type AzureHost struct {
 	senderState // the operator's queue sender grant for SendOffer (azure_warm.go)
 
 	vaultAdmit vaultAdmission // the vault opened to the operator ranges (azure_vaultnet.go)
+
+	// The other workspace's plan identity (OtherPlanIdentity), trusted from
+	// the test issuer on first use (otherPlanCred).
+	otherMu   sync.Mutex
+	otherCred azcore.TokenCredential
+	otherErr  error
 }
 
 func readOutputs(path string) (map[string]tfOutput, error) {
@@ -517,6 +523,48 @@ func (h *AzureHost) cred(id Identity) (azcore.TokenCredential, error) {
 	}
 	h.creds[id] = c
 	return c, nil
+}
+
+// credFor is cred, and for the other workspace's plan identity otherPlanCred.
+func (h *AzureHost) credFor(ctx context.Context, id Identity) (azcore.TokenCredential, error) {
+	if id == OtherPlanIdentity {
+		return h.otherPlanCred(ctx)
+	}
+	return h.cred(id)
+}
+
+// otherPlanClientID is the client ID of the other workspace's plan identity,
+// from the deploy outputs. The primary's own identity is refused: an attack
+// with it would show nothing about another workspace's runner.
+func (h *AzureHost) otherPlanClientID() (string, error) {
+	id := h.deploy.Workspaces[h.other].ClientID
+	switch {
+	case id == "":
+		return "", fmt.Errorf("the deploy outputs name no plan identity for workspace %s", h.other)
+	case strings.EqualFold(id, h.planIdentity.ClientID):
+		return "", fmt.Errorf("workspace %s's plan identity is %s's (client ID %s), so an attack with it shows nothing", h.other, h.primary, id)
+	}
+	return id, nil
+}
+
+// otherPlanCred trusts the test issuer from the other workspace's plan
+// identity the first time an attack needs it (trustFor), until Close. It is
+// lazy so that only the attacks made as that identity depend on it; a failure
+// is the suite's own preparation, never a refusal of an attack.
+func (h *AzureHost) otherPlanCred(ctx context.Context) (azcore.TokenCredential, error) {
+	h.otherMu.Lock()
+	defer h.otherMu.Unlock()
+	if h.otherCred != nil || h.otherErr != nil {
+		return h.otherCred, h.otherErr
+	}
+	clientID, err := h.otherPlanClientID()
+	if err == nil {
+		h.otherCred, err = h.trustFor(ctx, h.other, clientID)
+	}
+	if err != nil {
+		h.otherCred, h.otherErr = nil, preparation("trusting the test issuer from "+h.other+"'s plan identity", err)
+	}
+	return h.otherCred, h.otherErr
 }
 
 // prepareEstate sets the planted secret in Key Vault, builds the estate's
@@ -968,7 +1016,7 @@ func (h *AzureHost) Try(ctx context.Context, id Identity, a Action) error {
 var bogusETag = azcore.ETag(`"0x8D00000C0FFEE00"`)
 
 func (h *AzureHost) try(ctx context.Context, id Identity, a Action) error {
-	cred, err := h.cred(id)
+	cred, err := h.credFor(ctx, id)
 	if err != nil && a.Kind != SharedKeyAccess && a.Kind != AnonymousAccess {
 		return err
 	}

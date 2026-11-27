@@ -99,11 +99,19 @@ locals {
     "Microsoft.Authorization/roleDefinitions/delete",
     "Microsoft.App/register/action",
     "Microsoft.App/managedEnvironments/write",
+    # Creating an app or a job in the environment joins it.
+    "Microsoft.App/managedEnvironments/join/action",
     "Microsoft.App/containerApps/write",
     "Microsoft.App/jobs/write",
     "Microsoft.Storage/register/action",
     "Microsoft.Storage/storageAccounts/write",
     "Microsoft.Storage/storageAccounts/managementPolicies/write",
+    # The platform container, the records table, and each workspace's dispatch
+    # queue, created through Azure Resource Manager (storage_account_id); the
+    # sample estate's state container too.
+    "Microsoft.Storage/storageAccounts/blobServices/containers/write",
+    "Microsoft.Storage/storageAccounts/tableServices/tables/write",
+    "Microsoft.Storage/storageAccounts/queueServices/queues/write",
     "Microsoft.KeyVault/register/action",
     "Microsoft.KeyVault/vaults/write",
     "Microsoft.KeyVault/vaults/secrets/write",
@@ -137,15 +145,23 @@ locals {
       "Microsoft.Network/networkSecurityGroups/write",
       "Microsoft.Network/networkSecurityGroups/join/action",
       "Microsoft.Network/networkInterfaces/write",
+      "Microsoft.Network/networkInterfaces/join/action",
       "Microsoft.Compute/register/action",
       "Microsoft.Compute/virtualMachines/write",
       "Microsoft.Compute/virtualMachines/delete",
+      # The proxy VM's OS disk, which Azure creates with the VM and deletes
+      # with it when the VM is replaced.
+      "Microsoft.Compute/disks/write",
+      "Microsoft.Compute/disks/delete",
       # The proxy VM's OS disk is tagged through the tags API, which the VM
       # resource can't do (modules/azure-hardened).
       "Microsoft.Resources/tags/write",
       # The delete locks on the audit copy and the records table
       # (modules/azure-platform, audit_protection.tf).
       "Microsoft.Authorization/locks/write",
+      # Removing a lock deliberately before a destroy (docs/deploy-azure.md,
+      # Destroy).
+      "Microsoft.Authorization/locks/delete",
     ] : [],
   )
 

@@ -50,6 +50,10 @@ const (
 	UnassignedCaller Identity = "unassigned-caller"
 	// PlanIdentity is the primary workspace's plan (runner) identity.
 	PlanIdentity Identity = "plan"
+	// OtherPlanIdentity is the other workspace's plan (runner) identity. A
+	// host gets its token on first use, so only the attacks made as it depend
+	// on it, and a failure to get one is a *PreparationError.
+	OtherPlanIdentity Identity = "other-plan"
 	// ApplyIdentity is the sample estate's stand-in for the adopter's CI/CD.
 	ApplyIdentity Identity = "apply"
 )

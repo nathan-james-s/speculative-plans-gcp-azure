@@ -62,20 +62,20 @@ Every permission a plan identity holds is granted in
 ### Images
 
 `images` takes the Plan API and runner images by digest. Until signed releases
-exist, build them (`make images TAG=<tag>`) and push them to a registry Cloud Run
-can pull from. An Artifact Registry Docker repository in the same project needs no
-extra grant: Cloud Run pulls with its own service agent, which can read every
-repository in its project, so neither the API's nor a plan identity's service
-account gets a registry role. Measured in
+exist, build them (`make images REGISTRY=<registry>/<path> TAG=<tag>`; without
+`REGISTRY` they are tagged `localhost/specplan/...`, which names no registry) and
+push them to a registry Cloud Run can pull from. An Artifact Registry Docker
+repository in the same project needs no extra grant: Cloud Run pulls with its own
+service agent, which can read every repository in its project, so neither the
+API's nor a plan identity's service account gets a registry role. Measured in
 [docs/spikes/gcp-e2e-plan.md](../../docs/spikes/gcp-e2e-plan.md).
 
 ```bash
 gcloud artifacts repositories create specplan --repository-format=docker \
   --location=us-central1 --labels=app=specplan
 gcloud auth configure-docker us-central1-docker.pkg.dev
+make images REGISTRY=us-central1-docker.pkg.dev/<project>/specplan TAG=<tag>
 for i in planapi runner; do
-  docker tag ghcr.io/nathan-james-s/speculative-plans-gcp-azure/$i:<tag> \
-    us-central1-docker.pkg.dev/<project>/specplan/$i:<tag>
   docker push us-central1-docker.pkg.dev/<project>/specplan/$i:<tag>
   gcloud artifacts docker images describe \
     us-central1-docker.pkg.dev/<project>/specplan/$i:<tag> \

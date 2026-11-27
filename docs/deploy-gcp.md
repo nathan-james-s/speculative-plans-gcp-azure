@@ -125,6 +125,11 @@ for i in planapi runner; do
 done
 ```
 
+`make images` builds for `linux/amd64` with the tool versions in `versions.env`, and tags
+the images with `REGISTRY` (`TAG` defaults to `dev`). Always set `REGISTRY` to your own
+repository: without it the images are tagged `localhost/specplan/planapi` and
+`localhost/specplan/runner`, which name no one's registry.
+
 Then set, by digest:
 
 ```hcl

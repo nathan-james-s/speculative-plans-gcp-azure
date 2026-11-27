@@ -567,8 +567,12 @@ These run on your machine and, on every pull request, in CI. None needs a cloud 
 
 - `make test`: the unit tests and the local end-to-end suite. The first time, it builds a
   small provider mirror under `bin/` (`make provider-mirror`, which downloads
-  `hashicorp/random` and checks it against `images/runner/providers.lock.hcl`), so the test
-  that plans with a real provider runs instead of skipping. Tests that need OpenTofu,
+  `hashicorp/random` and checks it against `images/runner/providers.lock.hcl`, and
+  `hashicorp/tfcoremock`, checked against `images/runner/test-providers.lock.hcl`), so the
+  tests that plan with a real provider run instead of skipping. `hashicorp/tfcoremock` is
+  HashiCorp's mock provider: it lets the configuration-generation test import a resource
+  with a settable sensitive attribute without a cloud account. It is only in the tests'
+  mirror, never in the runner image or the approved catalog. Tests that need OpenTofu,
   Terragrunt, conftest, or gitleaks skip when one is missing; `SPECPLAN_REQUIRE_TOOLS=1`
   makes that a failure, as CI does.
 - `make test-root`: the check that the runner starts untrusted tools as the tool user and

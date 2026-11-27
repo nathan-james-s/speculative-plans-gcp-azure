@@ -2,7 +2,11 @@ include versions.env
 export
 
 OPENAPI := specs/001-speculative-plan-platform/contracts/plan-api.openapi.yaml
-REGISTRY ?= ghcr.io/nathan-james-s/speculative-plans-gcp-azure
+# The registry path `make images` tags the images with: set it to your own
+# (make images REGISTRY=<registry>/<path> TAG=<tag>). The default, localhost/specplan,
+# names no one's registry, so an image built without it can't be pushed anywhere
+# by mistake.
+REGISTRY ?= localhost/specplan
 TAG ?= dev
 # Every Terraform root: the deployment roots, and the sample estates' roots and
 # units (each is planned or applied on its own).
@@ -20,6 +24,10 @@ build:
 # missing mirror fails that test instead of skipping it.
 PROVIDER_MIRROR ?= $(CURDIR)/bin/provider-mirror
 MIRROR_PROVIDERS := random
+# The mirror also holds the test-only providers of images/runner/test-providers.hcl
+# (never in the runner image): hashicorp/tfcoremock, with which the generate test
+# imports a resource whose settable attribute is sensitive.
+TEST_MIRROR_PROVIDERS := tfcoremock
 
 test: provider-mirror
 	SPECPLAN_PROVIDER_MIRROR=$(PROVIDER_MIRROR) SPECPLAN_REQUIRE_PROVIDER_MIRROR=1 go test ./...
@@ -27,6 +35,7 @@ test: provider-mirror
 .PHONY: provider-mirror
 provider-mirror:
 	sh images/runner/mirror.sh $(PROVIDER_MIRROR) $(MIRROR_PROVIDERS)
+	PROVIDERS=$(CURDIR)/images/runner/test-providers.hcl sh images/runner/mirror.sh $(PROVIDER_MIRROR) $(TEST_MIRROR_PROVIDERS)
 
 # Runs the tests of internal/runner that need root, in a root container (they
 # skip anywhere else): the Go image from versions.env, the repository mounted

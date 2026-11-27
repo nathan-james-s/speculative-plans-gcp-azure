@@ -23,6 +23,11 @@ import (
 // byte for byte a state the runner was given, that nothing else was written
 // beside them, that no lock file appeared, and, when any state was given, that
 // the watcher saw it (stateCopyFindings).
+//
+// The harness also reads each run's copies once the run is over, just before
+// its directory is removed (runner.DevHarness.BeforeRemove, inspectRunDir in
+// local_test.go), after every tool of the run has finished. The watcher is
+// still needed for a lock, which is held only while OpenTofu runs.
 
 // watchStateCopies writes the watcher for realTofu into dir and returns its
 // path. workRoot is where the runs' directories are made; what the watcher

@@ -88,6 +88,17 @@ type Options struct {
 	// MinBodyBytesPerSecond sizes each request body's deadline: the route's body
 	// limit at this rate, plus BodyIdleTimeout. Default 100 KiB a second.
 	MinBodyBytesPerSecond int64
+	// UnitListingBytes bounds what the unit listings in progress on this
+	// instance hold at once (listing.go): each reserves its bundle's size, 4 KiB
+	// per file, and the largest file size. Default 128 MiB, and never less than
+	// one listing of the largest bundle the bundle limits accept.
+	UnitListingBytes int64
+	// UnitListingsPerCaller is how many unit listings one principal may have in
+	// progress on this instance at once. Default 2.
+	UnitListingsPerCaller int
+	// UnitListingWait is how long a listing waits for room in UnitListingBytes
+	// before it is refused. Default 10 seconds.
+	UnitListingWait time.Duration
 }
 
 // TokenVerifier validates a bearer token. *auth.Verifier satisfies it.
@@ -113,6 +124,7 @@ type Server struct {
 	untrusted  untrustedAudit
 	refusals   *refusalCap
 	assigned   *assignedCache
+	listings   *listingBudget
 	mcpTools   mcpTools
 	mcpHandler http.Handler
 	// sweepMu is held by the sweep in progress on this instance.
@@ -175,6 +187,15 @@ func NewServer(cfg config.API, host iface.Host, log *slog.Logger, opts Options) 
 	if opts.MinBodyBytesPerSecond <= 0 {
 		opts.MinBodyBytesPerSecond = DefaultMinBodyBytesPerSecond
 	}
+	if opts.UnitListingBytes <= 0 {
+		opts.UnitListingBytes = DefaultUnitListingBytes
+	}
+	if opts.UnitListingsPerCaller <= 0 {
+		opts.UnitListingsPerCaller = DefaultUnitListingsPerCaller
+	}
+	if opts.UnitListingWait <= 0 {
+		opts.UnitListingWait = DefaultUnitListingWait
+	}
 	s := &Server{cfg: cfg, host: host, log: log, opts: opts}
 
 	switch {
@@ -225,6 +246,7 @@ func NewServer(cfg config.API, host iface.Host, log *slog.Logger, opts Options) 
 	if cfg.Limits.MaxBundleBytes > 0 {
 		s.limits.MaxBundleBytes = cfg.Limits.MaxBundleBytes
 	}
+	s.listings = newListingBudget(max(opts.UnitListingBytes, maxListingWeight(s.limits)), opts.UnitListingsPerCaller, opts.UnitListingWait)
 	s.workspaces = &workspaceCache{records: host.Records, now: opts.Now, ttl: 30 * time.Second, log: log}
 	s.mcpTools = newMCPTools()
 	s.mcpHandler = s.newMCPHandler()

@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -278,20 +276,10 @@ func (s *Server) auditBundle(ctx context.Context, c authz.Caller, b model.Bundle
 	})
 }
 
-// bundleFiles reads every file of principal's bundle from the content store. Every
-// file must be content principal uploaded itself; anything else, including content
-// that is stored only because another caller uploaded it, is a not_ready problem
-// naming how much is missing.
-func (s *Server) bundleFiles(ctx context.Context, principal string, b model.Bundle) ([]bundle.File, error) {
-	if err := s.bundleComplete(ctx, principal, b); err != nil {
-		return nil, err
-	}
-	return s.readBundleFiles(ctx, b)
-}
-
 // bundleComplete checks, without reading any content, that every file of
 // principal's bundle is content principal uploaded itself and is still stored.
-// Anything else is a not_ready problem naming how much is missing.
+// Anything else, including content that is stored only because another caller
+// uploaded it, is a not_ready problem naming how much is missing.
 func (s *Server) bundleComplete(ctx context.Context, principal string, b model.Bundle) error {
 	missing, err := s.missingContent(ctx, principal, b.Manifest)
 	if err != nil {
@@ -357,58 +345,24 @@ func (s *Server) GetV1Units(w http.ResponseWriter, r *http.Request, params gen.G
 
 // listUnits lists the units in one of the caller's stored bundles, sorted. It
 // is shared by GET /v1/units and the remote list_units tool; the caller must
-// already have passed requireAssignment.
+// already have passed requireAssignment. The listing is bounded as listing.go
+// describes.
 func (s *Server) listUnits(ctx context.Context, c authz.Caller, digest string) ([]string, error) {
+	leave, err := s.listings.enter(c.Principal)
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
 	b, err := s.loadBundle(ctx, c.Principal, digest)
 	if err != nil {
 		return nil, err
 	}
-	files, err := s.bundleFiles(ctx, c.Principal, b)
-	if err != nil {
+	if err := s.listable(b); err != nil {
 		return nil, err
 	}
-	return s.unitsOf(files)
-}
-
-// unitsOf lists the units in a bundle's files, sorted.
-func (s *Server) unitsOf(files []bundle.File) ([]string, error) {
-	dir, err := os.MkdirTemp("", "specplan-units-")
-	if err != nil {
+	if err := s.bundleComplete(ctx, c.Principal, b); err != nil {
 		return nil, err
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	if err := writeFiles(dir, files); err != nil {
-		return nil, err
-	}
-	units, err := s.opts.FindUnits(dir, ".", true)
-	if err != nil {
-		return nil, apierr.New(apierr.CheckBundleValidation, "Units could not be listed", "The bundle's layout was not understood.")
-	}
-	out := []string{}
-	for _, u := range units {
-		out = append(out, u.Dir)
-	}
-	slices.Sort(out)
-	return out, nil
-}
-
-// writeFiles writes validated bundle files under dir without following links.
-func writeFiles(dir string, files []bundle.File) error {
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	for _, f := range files {
-		native := filepath.FromSlash(f.Path)
-		if d := filepath.Dir(native); d != "." {
-			if err := root.MkdirAll(d, 0o755); err != nil {
-				return err
-			}
-		}
-		if err := root.WriteFile(native, f.Data, 0o644); err != nil {
-			return err
-		}
-	}
-	return nil
+	return s.unitsIn(ctx, b, apierr.New(apierr.CheckNotReady, "Bundle incomplete",
+		fmt.Sprintf("Files of bundle %s are no longer stored. Upload them with PUT /v1/bundles/%s/content.", b.Digest, b.Digest)))
 }
