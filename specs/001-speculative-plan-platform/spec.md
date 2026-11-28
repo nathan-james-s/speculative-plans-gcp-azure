@@ -77,9 +77,12 @@ secret does not appear.
 **Acceptance Scenarios**:
 
 1. **Given** an authorized developer with uncommitted changes, **When** they run plan in a unit
-   directory, **Then** progress (phase and resource addresses, no values) starts streaming
-   within seconds of the run starting, the redacted plan follows when the plan completes, and
-   the run ends with an exit status that distinguishes "no changes", "changes", and "error".
+   directory, **Then** progress (the phase, and while the unit plans a heartbeat with the
+   seconds elapsed; no resource address, no count, no values) starts streaming within seconds
+   of the run starting; when the unit's plan has succeeded its resource addresses and counts
+   (no values) follow, then the redacted plan; a unit that failed shows no addresses or counts;
+   and the run ends with an exit status that distinguishes "no changes", "changes", and
+   "error".
 2. **Given** state containing a secret value, **When** the plan touches that resource, **Then**
    the value does not appear in any output the caller receives.
 3. **Given** a plan in progress, **When** the caller's connection drops, **Then** they can
