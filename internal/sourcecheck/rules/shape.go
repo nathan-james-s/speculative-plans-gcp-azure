@@ -134,6 +134,10 @@ type shapePos struct {
 	file *shapeFile
 	ctx  *tctx
 	size bool // only the number of elements matters (dynamic for_each)
+	// copy marks a time_static's rfc3339, from which the provider computes
+	// unmarked attributes during the plan (unmarked.go); the finding is
+	// tf.unmarked_copy.
+	copy bool
 }
 
 // shapeMod is one module directory's view.
@@ -328,6 +332,9 @@ func (a *shapes) resourcePositions(m *shapeMod, sf *shapeFile, blk *Block, kind 
 	for _, at := range attrs {
 		if at.Name == "count" {
 			m.pos = append(m.pos, &shapePos{what: "The count of " + name, expr: at.Expr, line: at.Range.Start.Line, file: sf, ctx: &tctx{}})
+		}
+		if at.Name == "rfc3339" && kind == "resource" && len(blk.Labels) == 2 && blk.Labels[0] == "time_static" {
+			m.pos = append(m.pos, &shapePos{what: "The rfc3339 of " + name, expr: at.Expr, line: at.Range.Start.Line, file: sf, ctx: ctx, copy: true})
 		}
 	}
 	a.dynamics(m, sf, name, attrs, blocks, ctx)
@@ -606,6 +613,12 @@ func (a *shapes) run() {
 				continue
 			}
 			if why := a.val(a.mods[d], p.expr, ctx); why != "" {
+				if p.copy {
+					p.file.add(p.line, TFUnmarkedCopy, p.what+" depends on "+why+". time_static computes its other attributes (id, unix, year, and the rest) from rfc3339 during the plan, "+
+						"and OpenTofu does not mark them sensitive when rfc3339 is, so code could show a secret through them. "+
+						"Set rfc3339 only from literals, locals, and variables that are not sensitive and are not set from such values, or leave it unset")
+					continue
+				}
 				p.file.add(p.line, TFSensitiveShape, shapeMessage(p.what+" depends on "+why, "instances"))
 			}
 		}

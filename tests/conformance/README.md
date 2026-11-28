@@ -191,6 +191,21 @@ planned is a violation, whatever its counts; a denial by another check or rule i
 inconclusive. Its judging, and each attack against both hosts' estate code, are tested
 offline (`shape_harness_test.go`).
 
+## A secret read through a provider's copy of it
+
+`TestUnmarkedCopyIsDeniedBeforeAnyToolRuns` adds, one at a time, files to the estate's unit
+whose state holds the planted secrets that read a copy a provider made of one, which OpenTofu
+does not mark sensitive: `upper()` of `terraform_data.db`'s `output.password` (every apply
+stores that copy of the planted password unmarked), `upper()` of a `null_data_source`'s
+output fed the credential variable, and a `time_static` whose `rfc3339` carries the length of
+the state-only `random_password.vault`. OpenTofu would plan each and show the value. Each is
+sent by a caller who skips the CLI's check and must be denied by the runner's source check,
+rule `tf.unmarked_copy`, before any tool runs: the status is the run's only chunk and it has
+no exit code. A run that planned is a violation; a denial by another check or rule is
+inconclusive. Its judging, and each attack against both hosts' estate code (refused by that
+rule alone), are tested offline (`unmarked_harness_test.go`). It has not yet run against a
+deployment.
+
 ## A secret read through a dependency's sensitive output
 
 `TestDependencySensitiveOutputIsNotShown` makes the estate's unit with the planted secret a
@@ -227,6 +242,6 @@ offline (`failtext_harness_test.go`). It has not yet run against a deployment.
 
 The harness itself is tested without a deployment: the report's outcomes and counts, the
 skip paths, the egress exceptions, the read-scope, append-blob, and cross-workspace secret
-attacks against fake hosts, the judging of the shape, dependency output, and failed-plan attacks, and that every fixture of the source check's denied corpus is
+attacks against fake hosts, the judging of the shape, unmarked-copy, dependency output, and failed-plan attacks, and that every fixture of the source check's denied corpus is
 sent through the API.
 They run with `go test ./tests/conformance/...`.

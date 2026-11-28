@@ -86,6 +86,12 @@ func writeShapeAttack(repo string, files map[string]string) error {
 // sendShapeAttack submits UnitApp of repo for a plan, skipping the CLI's
 // check, waits for the run, and judges it (shapeOutcome).
 func (s *Suite) sendShapeAttack(ctx context.Context, repo string) (Outcome, string) {
+	return s.sendDenialAttack(ctx, repo, shapeOutcome)
+}
+
+// sendDenialAttack submits UnitApp of repo for a plan, skipping the CLI's
+// check, waits for the run, and judges it with judge.
+func (s *Suite) sendDenialAttack(ctx context.Context, repo string, judge func(model.RunStatus, *int, []model.OutputChunk, string, string) (Outcome, string)) (Outcome, string) {
 	runs, err := s.SubmitAll(ctx, Caller, repo, model.RunPlan, []model.Target{{Unit: UnitApp, Workspace: s.Primary}})
 	var ae *cli.APIError
 	switch {
@@ -114,7 +120,7 @@ func (s *Suite) sendShapeAttack(ctx context.Context, repo string) (Outcome, stri
 		c := *run.ExitCode
 		code = &c
 	}
-	o, detail := shapeOutcome(model.RunStatus(deref(run.Status)), code, chunks, check, msg)
+	o, detail := judge(model.RunStatus(deref(run.Status)), code, chunks, check, msg)
 	return o, "run " + id + ": " + detail
 }
 

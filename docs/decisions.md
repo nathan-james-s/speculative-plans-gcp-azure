@@ -659,6 +659,42 @@ same way on both profiles.
   OpenTofu refuses a sensitive value there itself, so the rule allows it. Or compute the count
   from a variable or a literal (pass the list as an input).
 
+### A copy a provider makes of a secret is refused
+
+- **Default.** The source check refuses (rule `tf.unmarked_copy`) three ways to read a copy
+  of a value that a provider made, in submitted, generated, and downloaded code:
+  - a read of a `terraform_data`'s `output`, or of the whole resource (which holds it), in any
+    expression: an output, a local, another resource's argument, a module argument, a `check`
+    block. Its `input`, `id`, and `triggers_replace` may be read, and references that only name
+    the resource (`depends_on`, `replace_triggered_by`, `moved`, `removed`, `import`) are
+    allowed;
+  - `data "null_data_source"`;
+  - a `time_static` whose `rfc3339` may be a secret, judged as a `count` is
+    ([a count that could show a secret is refused](#a-count-that-could-show-a-secret-is-refused)).
+
+  Neither the catalog nor `data_source_allowlist` permits them.
+- **Why.** OpenTofu marks a value sensitive where the provider's schema says so, where an
+  argument's expression is sensitive, where the language computes it from a marked value, and,
+  for a value read from state, at the paths the state recorded as sensitive. A value a
+  provider computes is never marked, whatever it was computed from. `terraform_data` copies
+  `input` to `output`, and every apply stores that copy unmarked; `null_data_source` copies its
+  `inputs` to `outputs` during the plan; `time_static` computes `id`, `unix`, `year`, and the
+  rest from `rfc3339` during the plan. So `upper(terraform_data.db.output.password)`, where
+  `input.password` was a sensitive variable when applied, showed the password in plan text,
+  and the same through `null_data_source` showed the workspace's credential in a plan with no
+  state at all: OpenTofu does not ask for `sensitive = true` on such an output, and once a
+  function has changed the value, exact-value scrubbing does not recognise it. This is
+  `nonsensitive()`, which is refused, by another name.
+- **Cost or risk.** Code that reads a `terraform_data`'s `output` cannot be planned here.
+  Where its `input` is ignored (`ignore_changes`) or unchanged, `input` is the same value, with
+  its sensitivity; where `input` changes, `output` is unknown in a plan anyway. A `time_static`
+  set from a resource attribute or a module output is refused though the value is not secret.
+  Other providers' computed attributes are not covered: see
+  [the security model](security-model.md#residual-risks).
+- **How to change it.** Not configurable. Read `terraform_data.<name>.input` in place of
+  `output`; use `locals` in place of `null_data_source`; set a `time_static`'s `rfc3339` from a
+  literal or a variable that is not sensitive, or leave it unset.
+
 ### A sensitive dependency output needs a sensitive variable
 
 - **Default.** A Terragrunt unit that reads its dependencies' outputs from state must declare

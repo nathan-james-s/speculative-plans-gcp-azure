@@ -129,6 +129,11 @@ const (
 	// variable, or a dependency's outputs). The number of instances or blocks is
 	// visible in the plan, where redaction cannot hide it (shape.go).
 	TFSensitiveShape = "tf.sensitive_shape"
+	// TFUnmarkedCopy: code reads a value a provider copied or computed from
+	// its arguments, which OpenTofu does not mark sensitive even when the
+	// argument is: a terraform_data's output, data "null_data_source", or a
+	// time_static whose rfc3339 may be a secret (unmarked.go).
+	TFUnmarkedCopy = "tf.unmarked_copy"
 )
 
 // Backend rules.

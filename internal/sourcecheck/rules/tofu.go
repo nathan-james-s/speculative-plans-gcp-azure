@@ -125,6 +125,7 @@ func (b *bundle) checkTofuFile(f *File) {
 func (t *tofuCheck) check(f *File) {
 	skip := t.top(f.Body)
 	t.calls(f, skip)
+	t.unmarkedReads(f)
 }
 
 // calls checks every function call anywhere in the file. It walks the whole syntax
@@ -531,6 +532,10 @@ func (t *tofuCheck) dataRules(typ string, line int, attrs []*Attr) {
 		t.add(line, TFDataLocalCommand, `data "local_command" runs a program; remove it`)
 	case "terraform_remote_state":
 		t.add(line, TFRemoteState, "terraform_remote_state reads another configuration's state; pass values in with variables or a dependency instead")
+	case "null_data_source":
+		// Not even an adopter's allowlist allows it: it is nonsensitive() by
+		// another name (unmarked.go).
+		t.add(line, TFUnmarkedCopy, `data "null_data_source" copies its inputs to its outputs without their sensitivity, so code could show a secret through it; it is deprecated: use locals instead`)
 	case "http":
 		t.dataHTTP(line, byName["url"])
 	case "local_file", "local_sensitive_file":

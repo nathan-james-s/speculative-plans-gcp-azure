@@ -119,8 +119,10 @@ func ftBackend(unit string) string {
 }
 
 // ftVault is terraform_data.vault, whose state holds the state secret under a
-// mask. ignore_changes keeps the planned value the one in state.
-const ftVault = "resource \"terraform_data\" \"vault\" {\n  input = { password = \"placeholder\" }\n  lifecycle {\n    ignore_changes = [input]\n  }\n}\n\nlocals {\n  s = terraform_data.vault.output.password\n}\n\n"
+// mask. ignore_changes keeps the planned value the one in state. Its input is
+// read, not its output, which is a copy OpenTofu does not mark sensitive and
+// which the source check refuses to read (tests/e2e/unmarked_test.go).
+const ftVault = "resource \"terraform_data\" \"vault\" {\n  input = { password = \"placeholder\" }\n  lifecycle {\n    ignore_changes = [input]\n  }\n}\n\nlocals {\n  s = terraform_data.vault.input.password\n}\n\n"
 
 // ftState is the state of a unit with terraform_data.vault holding secret,
 // and a terraform_data for each name in extra.
@@ -227,10 +229,9 @@ func ftUnits() map[string]ftUnit {
 			files: map[string]string{"main.tf": ftBackend("ft/refresh") + ftVault + refresh.String()}},
 		// A failed check block is a warning: the plan succeeds, and shows
 		// nothing of which checks failed. (terraform_data.vault is planned
-		// as an update: with its input ignored, its output is planned as the
-		// value in state, which OpenTofu no longer marks sensitive there; the
-		// scrubber, which learned the value from the prior state's mask,
-		// replaces it.)
+		// as an update: its state marks output.password, which OpenTofu does
+		// not mark in the plan, so the plan changes its sensitivity. The plan
+		// text masks output with input's mask.)
 		"ft/check": {state: withState, want: "OpenTofu will perform the following actions:", prefix: true, exit: 2, files: map[string]string{"main.tf": ftBackend("ft/check") + ftVault +
 			ftConditions("local.s", 2, func(i int, c byte, cond string) string {
 				return fmt.Sprintf("check \"c_%d_%c\" {\n  assert {\n    condition     = %s\n    error_message = \"%d=%c\"\n  }\n}\n\n", i, c, cond, i, c)

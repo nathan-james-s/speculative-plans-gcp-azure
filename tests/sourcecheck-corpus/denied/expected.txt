@@ -315,3 +315,7 @@ tg-dependency-outputs-include-local-read tg.dependency_outputs
 tg-dependency-outputs-remote-state-disable-init tg.dependency_outputs
 tg-dependency-outputs-json-syntax tg.dependency_outputs
 tg-dependency-outputs-mock-outputs-read-config tg.dependency_outputs
+tf-unmarked-copy-terraform-data-output tf.unmarked_copy
+tf-unmarked-copy-terraform-data-object tf.unmarked_copy
+tf-unmarked-copy-null-data-source tf.unmarked_copy
+tf-unmarked-copy-time-static tf.unmarked_copy

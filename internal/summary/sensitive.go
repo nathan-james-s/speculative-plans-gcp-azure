@@ -33,8 +33,8 @@ func SensitiveValues(p *Plan, s *Schemas) []string {
 	for _, rc := range slices.Concat(p.ResourceChanges, p.ResourceDrift) {
 		c := rc.Change
 		typ := s.typeOf(rc.ProviderName, rc.Mode, rc.Type)
-		add(c.Before, mergeMasks(c.BeforeSensitive, s.mask(rc.ProviderName, rc.Mode, rc.Type, c.Before)), typ)
-		add(c.After, mergeMasks(c.AfterSensitive, s.mask(rc.ProviderName, rc.Mode, rc.Type, c.After)), typ)
+		add(c.Before, s.valueMask(rc.ProviderName, rc.Mode, rc.Type, c.BeforeSensitive, c.Before), typ)
+		add(c.After, s.valueMask(rc.ProviderName, rc.Mode, rc.Type, c.AfterSensitive, c.After), typ)
 	}
 	for name, oc := range p.OutputChanges {
 		typ := outputType(p, name)
@@ -51,7 +51,7 @@ func SensitiveValues(p *Plan, s *Schemas) []string {
 			}
 		}
 		walkModule(vals.RootModule, func(r Resource) {
-			add(r.Values, mergeMasks(r.SensitiveValues, s.mask(r.ProviderName, r.Mode, r.Type, r.Values)), s.typeOf(r.ProviderName, r.Mode, r.Type))
+			add(r.Values, s.valueMask(r.ProviderName, r.Mode, r.Type, r.SensitiveValues, r.Values), s.typeOf(r.ProviderName, r.Mode, r.Type))
 		})
 	}
 	if p.Configuration != nil {

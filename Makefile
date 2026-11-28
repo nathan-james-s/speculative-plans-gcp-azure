@@ -24,6 +24,9 @@ build:
 # missing mirror fails that test instead of skipping it.
 PROVIDER_MIRROR ?= $(CURDIR)/bin/provider-mirror
 MIRROR_PROVIDERS := random
+# null and time: tests/e2e/unmarked_test.go pins that OpenTofu does not mark what
+# their data source and time_static copy from a sensitive argument.
+MIRROR_PROVIDERS += null time
 # The mirror also holds the test-only providers of images/runner/test-providers.hcl
 # (never in the runner image): hashicorp/tfcoremock, with which the generate test
 # imports a resource whose settable attribute is sensitive.

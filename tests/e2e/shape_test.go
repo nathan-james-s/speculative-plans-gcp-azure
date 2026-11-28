@@ -206,15 +206,15 @@ func TestLocalSecretShapeIsDeniedBeforeAnyToolRuns(t *testing.T) {
 	const alphabet = "locals {\n  shape_alphabet = split(\"\", \"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-\")\n}\n\n"
 	attacks := map[string]map[string]string{
 		"count from state": {"live/app/shape.tf": alphabet +
-			"resource \"terraform_data\" \"shape_c0\" {\n  count = index(local.shape_alphabet, substr(terraform_data.db.output.password, 0, 1))\n}\n"},
+			"resource \"terraform_data\" \"shape_c0\" {\n  count = index(local.shape_alphabet, substr(terraform_data.db.input.password, 0, 1))\n}\n"},
 		"count from the credential": {"live/app/shape.tf": "resource \"terraform_data\" \"shape_len\" {\n  count = length(var.db_password)\n}\n"},
 		"module count": {"live/app/shape.tf": alphabet +
 			"module \"shape\" {\n  source = \"./shape\"\n  count  = index(local.shape_alphabet, substr(var.db_password, 1, 1))\n}\n",
 			"live/app/shape/main.tf": "resource \"terraform_data\" \"x\" {}\n"},
 		"local module variable": {"live/app/shape.tf": alphabet +
-			"module \"shape\" {\n  source = \"./shape\"\n  n      = index(local.shape_alphabet, substr(terraform_data.db.output.password, 2, 1))\n}\n",
+			"module \"shape\" {\n  source = \"./shape\"\n  n      = index(local.shape_alphabet, substr(terraform_data.db.input.password, 2, 1))\n}\n",
 			"live/app/shape/main.tf": "variable \"n\" {\n  type = number\n}\n\nresource \"terraform_data\" \"x\" {\n  count = var.n\n}\n"},
-		"dynamic block": {"live/app/shape.tf": "resource \"terraform_data\" \"shape_blocks\" {\n  dynamic \"block\" {\n    for_each = range(length(terraform_data.db.output.password))\n    content {}\n  }\n}\n"},
+		"dynamic block": {"live/app/shape.tf": "resource \"terraform_data\" \"shape_blocks\" {\n  dynamic \"block\" {\n    for_each = range(length(terraform_data.db.input.password))\n    content {}\n  }\n}\n"},
 	}
 	h := newDevHarness(t)
 	var outs []cliResult

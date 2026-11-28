@@ -22,7 +22,7 @@ var corpusCatalog = model.ApprovedCatalog{
 	Providers: []string{
 		"registry.opentofu.org/hashicorp/azurerm 4.10.0",
 		"hashicorp/random", "hashicorp/google", "hashicorp/archive", "hashicorp/http",
-		"hashicorp/local", "hashicorp/tls",
+		"hashicorp/local", "hashicorp/tls", "hashicorp/null", "hashicorp/time",
 	},
 	ModuleSources: []string{"github.com/example-org/", "registry.opentofu.org/example-org"},
 	DataHTTPHosts: []string{"api.example.com"},

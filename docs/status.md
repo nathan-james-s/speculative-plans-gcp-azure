@@ -136,6 +136,10 @@ providers.
   conformance attack (`TestDependencySensitiveOutputIsNotShown`) has not run on a deployment,
   where Terragrunt reads outputs from real backends and, with a `remote_state` that generates
   the dependency's backend, in temporary directories.
+- **A provider's copy of a secret is refused** (rule `tf.unmarked_copy`: a `terraform_data`'s
+  `output`, `null_data_source`, a `time_static` computed from a secret): tested with the real
+  tools in the local harness; the conformance attack
+  (`TestUnmarkedCopyIsDeniedBeforeAnyToolRuns`) has not run on a deployment.
 - **A failed plan shows only its static errors** (`tofu validate` before any credential or
   state is in reach; one withheld line for a failure after it; the plan's progress held until
   it succeeds): tested with the real tools in the local harness; the conformance attack

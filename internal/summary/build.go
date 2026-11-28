@@ -62,8 +62,8 @@ func resourcesOf(rcs []ResourceChange, s *Schemas) []resource {
 		out = append(out, resource{
 			rc:         rc,
 			action:     action,
-			beforeMask: mergeMasks(rc.Change.BeforeSensitive, s.mask(rc.ProviderName, rc.Mode, rc.Type, rc.Change.Before)),
-			afterMask:  mergeMasks(rc.Change.AfterSensitive, s.mask(rc.ProviderName, rc.Mode, rc.Type, rc.Change.After)),
+			beforeMask: s.valueMask(rc.ProviderName, rc.Mode, rc.Type, rc.Change.BeforeSensitive, rc.Change.Before),
+			afterMask:  s.valueMask(rc.ProviderName, rc.Mode, rc.Type, rc.Change.AfterSensitive, rc.Change.After),
 		})
 	}
 	return out
