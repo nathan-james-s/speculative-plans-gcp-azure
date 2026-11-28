@@ -56,7 +56,7 @@ instance of a workspace whose warm runner is on), a runner's first act for a run
 step 0, is to create `out/claim` with ifAbsent. If another runner holds the claim, a job exits
 0 and a warm instance keeps waiting; any other error means the run is not executed here.
 On Azure a job execution with `SPECPLAN_RUN_CLAIM=true` holds its dispatch message hidden for
-30 s, claims the run (up to three tries while the claim's state is unknown), and deletes the
+30 s, claims the run (retrying for up to two minutes while the claim's state is unknown), and deletes the
 message only after the claim, whether it won the claim or found another runner holding it.
 If the claim fails for any other reason, the message is not deleted: it comes back when the
 30 s end, and the next execution takes it. An execution that receives such a message for the
@@ -77,7 +77,7 @@ A warm instance (`SPECPLAN_RUNNER_MODE=warm`):
 4. claims the run, arms a watchdog that exits the process at the run's time limit plus five
    minutes, runs the same steps 0 to 12 as a job, and exits. On Azure the instance holds the
    message hidden for 30 s while it claims, and deletes it after the claim. If the claim
-   fails for any reason other than another runner holding it (after three tries), or the
+   fails for any reason other than another runner holding it (after retrying for up to two minutes), or the
    instance stops before claiming, the message is not deleted: it comes back when the 30 s
    end and the job runs the run. After such a failed claim the instance exits. A message
    that comes back after its run was claimed (its delete failed) finds the claim taken and
