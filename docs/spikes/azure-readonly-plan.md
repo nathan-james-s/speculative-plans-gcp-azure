@@ -1,5 +1,11 @@
 # Spike: read-only plans on the azurerm backend, and minimal refresh roles (Azure)
 
+This page is a dated record of an experiment run while the platform was being designed, kept
+as the evidence behind a design decision. It is for readers who want to check that evidence;
+you do not need it to deploy or operate the platform. It describes the code, names, and
+defaults of its date, which may have changed since: current behaviour is in
+[decisions.md](../decisions.md) and the deployment guides.
+
 Research: [units with no state](../../specs/001-speculative-plan-platform/research.md#r8-units-with-no-state), [per-workspace state scoping](../../specs/001-speculative-plan-platform/research.md#r18-per-workspace-state-scoping), and [read-only roles for refresh](../../specs/001-speculative-plan-platform/research.md#r27-read-only-roles-for-refresh). Run on 2026-11-18, region
 `eastus2`, with OpenTofu 1.13.9 and `azurerm` 5.14.0, in Container Apps jobs (the runner's
 real environment), each with one user-assigned managed identity.

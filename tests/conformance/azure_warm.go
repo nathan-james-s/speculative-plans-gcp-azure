@@ -167,7 +167,7 @@ func (h *AzureHost) tryWarm(ctx context.Context, id Identity, a Action) error {
 		// Ingress, read as the operator: there must be nothing to connect to.
 		var app azureApp
 		if err := h.rest.Do(ctx, http.MethodGet, permcheck.ARMEndpoint+w.ID+"?api-version="+apiAppsVersion, nil, &app); err != nil {
-			return fmt.Errorf("reading warm runner %s: %w", w.Name, err)
+			return preparation("reading warm runner "+w.Name+" as the operator", err)
 		}
 		if app.Properties.LatestRevisionFqdn != "" || hasValue(app.Properties.Configuration.Ingress) {
 			return fmt.Errorf("%w: warm runner %s has ingress (%q)", errAllowed, w.Name, app.Properties.LatestRevisionFqdn)

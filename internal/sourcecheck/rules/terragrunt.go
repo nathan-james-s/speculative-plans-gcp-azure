@@ -38,14 +38,16 @@ var tgAllowedAttrs = setOf("inputs", "prevent_destroy", "terraform_version_const
 type tgInfo struct {
 	f            *File
 	locals       []*Attr
-	includes     []*Attr // path arguments of include blocks
-	sources      []*Attr // terraform.source
+	includes     []*Attr  // path arguments of include blocks
+	includeNames []string // the label of each of includes
+	sources      []*Attr  // terraform.source
 	dependencies []*Block
 	depPaths     []*Attr // dependencies.paths
 	generates    []*Block
 	rsGenerate   []hclsyntax.Expression // remote_state generate objects
 	rsConfig     []*Attr                // remote_state config values, by argument
 	stackItems   []*Block
+	inputs       []*Attr // the inputs argument
 }
 
 // checkTerragrunt checks every Terragrunt file: structure once, and everything that
@@ -98,6 +100,7 @@ func (b *bundle) tgInfos() (map[string]*tgInfo, []string) {
 // reaches is checked once in its own directory.
 func (b *bundle) terragruntContexts() []tgCtx {
 	infos, names := b.tgInfos()
+	b.tgInfo = infos
 	var done, queue []tgCtx
 	seen := map[[5]string]bool{}
 	reached := map[string]bool{}
@@ -189,6 +192,9 @@ func (b *bundle) tgStructure(f *File) *tgInfo {
 		if a.Name == "remote_state" {
 			b.remoteStateObject(f.Path, a.Expr, info)
 		}
+		if a.Name == "inputs" {
+			info.inputs = append(info.inputs, a)
+		}
 	}
 	for _, blk := range blocks {
 		line := blk.Range.Start.Line
@@ -197,6 +203,11 @@ func (b *bundle) tgStructure(f *File) *tgInfo {
 			ia := b.tgSimple(f.Path, blk, setOf("path", "expose", "merge_strategy"))
 			if a := ia["path"]; a != nil {
 				info.includes = append(info.includes, a)
+				label := ""
+				if len(blk.Labels) > 0 {
+					label = blk.Labels[0]
+				}
+				info.includeNames = append(info.includeNames, label)
 			} else {
 				add(line, PathTarget, "include needs a path")
 			}
@@ -427,6 +438,10 @@ func (b *bundle) tgContext(info *tgInfo, s *scope) (includes, reads []string) {
 	for _, g := range info.rsGenerate {
 		b.rsGenerate(f.Path, g, s)
 	}
+	if f.Kind.IsTerragrunt() {
+		b.tgDependencyOutputs(info, s)
+		b.unitInputsFor(info, s)
+	}
 	return includes, reads
 }
 
@@ -538,11 +553,45 @@ func (b *bundle) tgCall(file string, c *hclsyntax.FunctionCallExpr, s *scope) (r
 		}
 	case deniedFuncs[name] != "":
 		add(line, FunctionNotAllowed, fmt.Sprintf("%s() is not allowed: %s", name, deniedFuncs[name]))
+	case name == "find_in_parent_folders":
+		b.tgFindInParents(c, s, line, add)
 	case tgFuncs[name] || tofuFuncs[name]:
 	default:
 		add(line, FunctionNotAllowed, fmt.Sprintf("function %s() is not on the allowlist", name))
 	}
 	return reads
+}
+
+// tgFindInParents refuses a find_in_parent_folders call whose search does not
+// end at a file in the bundle, wherever the call is written and whatever uses its
+// value. The value of such a call is unknown as well (eval.go), so a rule that
+// needs it refuses on its own; this finding says why. A name the check cannot
+// compute is left to those rules.
+func (b *bundle) tgFindInParents(c *hclsyntax.FunctionCallExpr, s *scope, line int, add func(int, string, string)) {
+	names := []string{""}
+	if len(c.Args) > 0 {
+		var ok bool
+		if names, ok = s.strings(c.Args[0]); !ok {
+			return
+		}
+	}
+	for _, name := range names {
+		shown := "find_in_parent_folders()"
+		if len(c.Args) > 0 {
+			shown = fmt.Sprintf("find_in_parent_folders(%q)", name)
+		}
+		switch _, res := s.searchParents(name); res {
+		case findFile:
+		case findMiss:
+			add(line, PathOutsideBundle, shown+" finds no such file above the unit inside the bundle, so Terragrunt goes on searching the directories above the bundle, and only then uses a fallback; name a file that is in the repository above the unit")
+		case findDir:
+			add(line, PathTarget, shown+" finds a directory of that name before any file; name a file")
+		case findAmbiguous:
+			add(line, PathTarget, shown+" finds both terragrunt.hcl and terragrunt.hcl.json in one directory; name the file to find")
+		case findToolDir:
+			add(line, PathOutsideBundle, shown+" searches a tool directory, where tools keep backend settings and credentials; name a file that is in the repository")
+		}
+	}
 }
 
 // tgSource checks terraform.source and stack sources. A local source must stay in
@@ -723,6 +772,7 @@ func (b *bundle) checkGenerated(label, name, contents string, line, contentsLine
 		add(line, rule, fmt.Sprintf("generate %q writes %s; line %d of that file: %s", label, name, l, msg))
 	}
 	t.check(gf)
+	b.generated = append(b.generated, shapeGenerated{dir: unitDir, f: gf, add: t.add})
 }
 
 // rsGenerate checks remote_state's generate = { path, if_exists }.

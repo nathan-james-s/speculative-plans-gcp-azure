@@ -1,7 +1,13 @@
 # Release images
 
-The project publishes release images so that adopters do not have to build anything
-(FR-004). **No release has been published yet.** Until one is, build the images yourself
+For anyone deploying the platform who wants to know which images to run, and for
+maintainers who cut a release. The platform runs two container images: `planapi` (the Plan
+API) and `runner` (the job that runs each plan). Read the [README](../README.md) first; the
+deploy guides ([Azure](deploy-azure.md#images), [GCP](deploy-gcp.md#images)) say where the
+`images` variable goes.
+
+The project publishes release images so that adopters do not have to build anything. **No
+release has been published yet.** Until one is, build the images yourself
 ([operations.md](operations.md#custom-images)); everything below about using them applies to
 your own images too, except the verification step.
 

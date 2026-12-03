@@ -225,6 +225,20 @@ same way on both profiles.
 - **How to change it.** On Azure, `api_allowed_cidrs` limits client addresses at no extra
   cost. GCP has no free equivalent for Cloud Run, so there is no setting there.
 
+### The limit before authentication is per IPv4 address and per IPv6 /64
+
+- **Default.** The limit before authentication, and the budget of audit records for
+  unauthenticated requests, key on the client's IPv4 address or on the /64 network of its
+  IPv6 address. The API keeps at most 100,000 such keys per instance; when the table is full
+  it drops the tenth used longest ago, and never refuses a new client for lack of room.
+- **Why.** One IPv6 customer usually holds a whole /64, so a limit per address is no limit
+  for them. Refusing new keys when the table is full would let anyone who fills it lock every
+  new client out.
+- **Cost or risk.** Clients that share a /64 share a limit. A sender with 100,000 or more
+  distinct networks can push other clients' counters out of the table and so reset them; the
+  limit after authentication, per caller, is not affected.
+- **How to change it.** Not configurable.
+
 ### The client address comes from a set number of proxy hops
 
 - **Default.** The per-address limit before authentication keys on the client address, which
@@ -264,8 +278,8 @@ same way on both profiles.
   would share the limit of the front end's address; if it replaced the header rather than
   appending, the setting would still pick the right entry.
 - **How to change it.** Not a root variable. If you put a load balancer or gateway in front
-  of the service, raise the count in `modules/gcp-platform` (`trusted_proxy_hops`) by the
-  number of proxies it adds.
+  of the service, raise the count by the number of proxies it adds. It is the local value
+  `trusted_proxy_hops` in `modules/gcp-platform/main.tf`, not a module variable.
 
 ### Request bodies: a deadline per route, not a whole-request timeout
 
@@ -299,6 +313,28 @@ same way on both profiles.
   one attempt, so an answer from the host is the answer to that request).
 - **Cost or risk.** A run whose runner never started holds a place in its caller's concurrency
   cap until it times out, and `iac` waits for it as for any queued run.
+- **How to change it.** Not configurable.
+
+### A run claim whose outcome is unknown is retried for two minutes
+
+- **Default.** In a workspace with the warm runner on, each runner creates the run's claim
+  before it reads anything of the run, and only the runner whose claim is in storage executes
+  it. A create can be written and still report an error (its answer was lost), and reading
+  the claim back can fail too. Every runner (job or warm, on either host) then tries the
+  create and the read-back again, with waits from one second doubling up to 15 seconds, for
+  up to two minutes: finding its own claim means the run is its own, finding another
+  runner's means it is taken. A claim that cannot be read is never treated as its own.
+- **Why.** Giving up at once lost the run: the claim in storage was the runner's own, so every
+  later runner found a claim that was not theirs and executed nothing, and the caller saw
+  `queued` until the run timed out. Retrying cannot run a run twice, because the claim is
+  created only if absent and never overwritten, so a message that comes back during the
+  retries (Azure holds it for 30 seconds) starts a runner that competes for the same claim.
+  Two minutes fits inside the five minutes every runner and the API allow past the run's time
+  limit.
+- **Cost or risk.** A storage outage longer than two minutes, at the moment a run is claimed,
+  still loses that run, as any storage outage during a run would: the caller sees it time
+  out. While storage is failing, an Azure message that keeps coming back starts a job
+  execution each time, each retrying for up to two minutes, until its fifth delivery drops it.
 - **How to change it.** Not configurable.
 
 ## Identity and sign-in
@@ -409,9 +445,10 @@ same way on both profiles.
   Agent ID permissions (or an Agent ID role), which a deployer with only the right to
   register applications doesn't have; with the switch on by default, the default deploy
   would need more than that. On a real tenant the objects have been created with those
-  permissions, but no agent identity has called a deployment yet: adding the runtime's
-  credential to a blueprint needs one more Graph permission
-  ([spikes/agent-id.md](spikes/agent-id.md)).
+  permissions, and on 2026-11-24 an agent identity's token was accepted by a deployment
+  ([validation-azure.md](validation-azure.md#entra-agent-id-end-to-end)). Adding the
+  runtime's credential to a blueprint needs one more Graph permission,
+  `AgentIdentityBlueprint.AddRemoveCreds.All` ([spikes/agent-id.md](spikes/agent-id.md)).
 - **Cost or risk.** None by default. Turned on: nine more Graph application permissions for
   the deployer, which an administrator must consent to; no licence and no charge. Each
   agent identity can plan and drift-check its own workspace only, and nothing else on the
@@ -465,9 +502,36 @@ same way on both profiles.
   ([validation-azure.md](validation-azure.md#logging-the-audit-workspace),
   [validation-gcp.md](validation-gcp.md#audit-log-copy-and-the-request-log-exclusion)).
   On Azure a line can be queried only 3 to 8 minutes after it is written. The cap on stored
-  refusals of callers with no assignment, the record of every internal error, and the order
-  "first-read record, then output" have been tested against the in-memory host only, not yet
-  on a real deployment.
+  refusals of callers with no assignment was seen on a real GCP deployment on 2026-11-23
+  ([validation-gcp.md](validation-gcp.md#refusals-of-a-signed-in-caller-with-no-assignment)).
+  The record of every internal error and the order "first-read record, then output" have
+  been tested against the in-memory host only, not yet on a real deployment.
+
+### Reading a run needs a current assignment to its workspace
+
+- **Default.** Every read of a run (its status, its event stream, its result, its place in
+  `GET /v1/runs`, and the remote MCP tools `get_status` and `get_result`) is answered only
+  to an admin, or to the caller that started the run while that caller is assigned to the
+  run's workspace. Assignments are read again on every request, and an event stream that is
+  already open reads them again every 30 seconds and closes, with nothing more sent, once
+  its caller no longer qualifies. A refused read gets the same 404 as a run that does not
+  exist, and is audited as a refusal. The rule is the assignment, not its operations: a
+  caller whose operations in the workspace are narrowed still reads its runs there. It is
+  the same for every caller type: for a GitHub Actions caller the assignment is its
+  repository's `trusted_github_repositories` entry for the workspace, for a service caller
+  or an Entra agent identity its `service_callers` entry, and a developer's local agent
+  reads with the developer's assignments.
+- **Why.** Before, a read checked only that the caller was the run's requester and was
+  assigned to some workspace. A caller removed from one workspace but still assigned to
+  another kept reading its runs in the first, including output those runs produced after the
+  removal, until the output expired with retention. Removing someone from a workspace should
+  stop what they can see there.
+- **Cost or risk.** A caller removed from a workspace loses its own run history there, the
+  plans it ran before the removal included, for as long as it stays removed; an admin can
+  still read them, and assigning the caller again restores them. An open stream can deliver
+  up to 30 seconds of output after the removal. Each open stream reads its caller's
+  assignments once more every 30 seconds.
+- **How to change it.** Not configurable.
 
 ### Drift checks need the repository's code
 
@@ -498,8 +562,9 @@ same way on both profiles.
   refresh-only, full, and by revision, on the remote default branch's commit, and a service
   caller checking a recorded commit with no checkout
   ([validation-azure.md](validation-azure.md#cli-operations-against-the-sample-estate),
-  [validation-gcp.md](validation-gcp.md#plans-drift-checks-units-generate)). No GitHub
-  Actions caller has run one; see also the
+  [validation-gcp.md](validation-gcp.md#plans-drift-checks-units-generate)). A real GitHub
+  Actions job was refused a drift check of a commit its token does not name, on both hosts;
+  none has recorded a commit or run a drift check that succeeded. See also the
   [known limits](#known-limits-found-on-real-deployments).
 
 ## Source check
@@ -519,13 +584,17 @@ same way on both profiles.
     `google_kms_secret`, `google_kms_secret_asymmetric`, `google_client_config` (it returns
     the runner's access token), `google_service_account_access_token`,
     `google_service_account_id_token`, `google_service_account_jwt`,
-    `google_storage_object_signed_url`.
+    `google_storage_object_signed_url`, `google_runtimeconfig_variable`,
+    `google_compute_instance_serial_port` (a VM's console output, where boot scripts often
+    print secrets).
   - Azure: `azurerm_key_vault_secret`, `azurerm_key_vault_certificate_data`,
     `azurerm_key_vault_encrypted_value`, `azurerm_app_configuration_key`,
     `azurerm_app_configuration_keys`, `azurerm_storage_table_entity`,
     `azurerm_storage_table_entities`, `azurerm_function_app_host_keys`,
     `azurerm_source_control_token`, `azurerm_storage_account_sas`,
-    `azurerm_storage_account_blob_container_sas`, `azurerm_eventhub_sas`.
+    `azurerm_storage_account_blob_container_sas`, `azurerm_eventhub_sas`, and the Automation
+    account variables (`azurerm_automation_variable_bool`, `_datetime`, `_int`, `_object`,
+    `_string`, and `azurerm_automation_variables`).
   - AWS: `aws_s3_object`, `aws_s3_bucket_object`, `aws_secretsmanager_secret_version`,
     `aws_ssm_parameter`, `aws_ssm_parameters_by_path`, `aws_kms_secrets`,
     `aws_ecr_authorization_token`, `aws_eks_cluster_auth`.
@@ -547,6 +616,196 @@ same way on both profiles.
   every workspace can then use it, so allow it only when the content it reads is not secret
   to them.
 
+### A count that could show a secret is refused
+
+- **Default.** The source check refuses (rule `tf.sensitive_shape`) a `count` of a resource,
+  data source, or module call that depends on a value that may be a secret, and a dynamic
+  block whose number of blocks does. A value may be a secret when it comes from a resource
+  (state), a data source, a module output, `self`, a variable declared `sensitive` or
+  `ephemeral`, a variable the check cannot see declared, or a variable that a module call or a
+  Terragrunt `inputs` entry sets from any of these or from a value the check cannot compute
+  from the bundle (a dependency's outputs, `get_env`, an included or read configuration). The
+  check follows the value through locals, conditionals, `for` expressions, splats, function
+  calls, templates, JSON syntax, files that `generate` blocks write, and into local modules
+  through their arguments; after `init` it does the same over the whole module tree, so a
+  downloaded module's `count` is judged by what its caller passes. For a dynamic block only
+  the number of elements matters: a tuple has as many elements as are written and an object
+  as many keys, so `for_each = { NAME = aws_instance.x.id }` passes, while a `for` expression
+  over a resource's attribute, a condition on one, or `toset` of one does not. Anything the
+  check cannot follow is refused.
+- **Why.** Redaction hides values but not how many instances or blocks a plan holds, and
+  OpenTofu accepts a sensitive value in `count` and in a dynamic block's `for_each`. So
+  `count = index(local.alphabet, substr(random_password.db.result, 0, 1))` showed the first
+  character of a password as a number of instances, and a plan with one such resource per
+  character showed all of it. Instance addresses and change counts stream while the plan
+  runs, before any check of the finished plan could hold them back, so the code is refused
+  before anything runs. OpenTofu itself refuses a sensitive value in a resource's or module's
+  `for_each`, in `lifecycle` `enabled`, and in an import ID or target key, so the rule leaves
+  those positions alone; a test with the real OpenTofu fails if that changes.
+- **Cost or risk.** Configurations whose instance count follows data are refused, even when
+  the data is not secret: `count = length(data.google_compute_zones.available.names)`,
+  `count = length(aws_subnet.private)`, `count = var.vpc_id != null ? 1 : 0` in a module
+  whose caller passes `module.vpc.id`, a dynamic block over a list a data source returns,
+  and a `count` on a variable a Terragrunt input sets from a dependency's output. The check
+  computes a Terragrunt input only from literals, the file's own locals, path functions, and
+  files in the bundle, so an input read from `include.<name>.locals`, a
+  `read_terragrunt_config` result, a feature flag, or a stack's `values` counts as possibly
+  secret too, though it is not. A registry module that counts with a variable is refused when
+  the caller passes such a value. Error text, and the progress of a plan that failed, are
+  another channel, closed differently
+  ([a failed plan shows only its static errors](#a-failed-plan-shows-only-its-static-errors)).
+- **How to change it.** Not configurable. Use `for_each` instead of `count` for an
+  instance per element of data (`for_each = toset(data.google_compute_zones.available.names)`):
+  OpenTofu refuses a sensitive value there itself, so the rule allows it. Or compute the count
+  from a variable or a literal (pass the list as an input).
+
+### A copy a provider makes of a secret is refused
+
+- **Default.** The source check refuses (rule `tf.unmarked_copy`) three ways to read a copy
+  of a value that a provider made, in submitted, generated, and downloaded code:
+  - a read of a `terraform_data`'s `output`, or of the whole resource (which holds it), in any
+    expression: an output, a local, another resource's argument, a module argument, a `check`
+    block. Its `input`, `id`, and `triggers_replace` may be read, and references that only name
+    the resource (`depends_on`, `replace_triggered_by`, `moved`, `removed`, `import`) are
+    allowed;
+  - `data "null_data_source"`;
+  - a `time_static` whose `rfc3339` may be a secret, judged as a `count` is
+    ([a count that could show a secret is refused](#a-count-that-could-show-a-secret-is-refused)).
+
+  Neither the catalog nor `data_source_allowlist` permits them.
+- **Why.** OpenTofu marks a value sensitive where the provider's schema says so, where an
+  argument's expression is sensitive, where the language computes it from a marked value, and,
+  for a value read from state, at the paths the state recorded as sensitive. A value a
+  provider computes is never marked, whatever it was computed from. `terraform_data` copies
+  `input` to `output`, and every apply stores that copy unmarked; `null_data_source` copies its
+  `inputs` to `outputs` during the plan; `time_static` computes `id`, `unix`, `year`, and the
+  rest from `rfc3339` during the plan. So `upper(terraform_data.db.output.password)`, where
+  `input.password` was a sensitive variable when applied, showed the password in plan text,
+  and the same through `null_data_source` showed the workspace's credential in a plan with no
+  state at all: OpenTofu does not ask for `sensitive = true` on such an output, and once a
+  function has changed the value, exact-value scrubbing does not recognise it. This is
+  `nonsensitive()`, which is refused, by another name.
+- **Cost or risk.** Code that reads a `terraform_data`'s `output` cannot be planned here.
+  Where its `input` is ignored (`ignore_changes`) or unchanged, `input` is the same value, with
+  its sensitivity; where `input` changes, `output` is unknown in a plan anyway. A `time_static`
+  set from a resource attribute or a module output is refused though the value is not secret.
+  Other providers' computed attributes are not covered: see
+  [the security model](security-model.md#residual-risks).
+- **How to change it.** Not configurable. Read `terraform_data.<name>.input` in place of
+  `output`; use `locals` in place of `null_data_source`; set a `time_static`'s `rfc3339` from a
+  literal or a variable that is not sensitive, or leave it unset.
+
+### A sensitive dependency output needs a sensitive variable
+
+- **Default.** A Terragrunt unit that reads its dependencies' outputs from state must declare
+  `sensitive = true` on every variable of its root module that an `inputs` entry sets from an
+  output the dependency's state marks sensitive, however the entry gets it there: the output
+  itself, a part of it (`dependency.db.outputs.creds.password`), a value computed from it
+  (`upper(...)`, a template, a condition on it), all outputs at once
+  (`inputs = dependency.db.outputs`, or `merge()` of that), or through a configuration read
+  with `read_terragrunt_config` or an exposed `include` that has dependencies of its own. The
+  runner checks this once Terragrunt has read the outputs, before the unit is initialised or
+  planned, and again after the plan against the declarations in the plan data; a run that
+  breaks it is denied with check `source_policy`, rule `tg.sensitive_input`. Where Terragrunt
+  uses a value itself instead of passing it to OpenTofu (any `generate`, `remote_state`,
+  `include`, `dependency`, `exclude`, or `feature` argument, `prevent_destroy`, a version
+  constraint, or an input's name), the source check refuses anything that may carry a
+  dependency's outputs (rule `tg.dependency_outputs`), and an `inputs` that sets dependency
+  outputs must be written so the check can see which variable each one reaches: an object with
+  literal names, `dependency.<name>.outputs`, or `merge()` of those. Every value of a sensitive
+  output also joins the scrub set, and no error text of the unit's plan is shown
+  ([a failed plan shows only its static errors](#a-failed-plan-shows-only-its-static-errors)).
+- **Why.** Terragrunt passes a dependency's outputs to the unit as plain input variables, so the
+  mark the dependency's state records is lost, and a unit that declared the receiving variable
+  without `sensitive = true` and put it in an output had the value printed in clear, in plan
+  text, the summary, the result, and the MCP result, transformed or not. Exact-value scrubbing
+  did not help: such a value is not a secret the runner loaded, and a transformed one is
+  recognised by no scrubber. A variable declared sensitive makes OpenTofu mask the value and
+  everything computed from it, refuse it in an output not itself declared sensitive, and keep
+  it out of its own error messages. Which outputs are sensitive is known only from state, so the
+  source check cannot decide it; the runner learns it from the outputs Terragrunt reads, which
+  pass through the runner's stand-in for OpenTofu. Terragrunt's own error text was a second
+  channel: when it fails to evaluate an expression it quotes the value of every reference in
+  it, and its function errors quote transformed values. A file a `generate` block writes or
+  not, and which variable an input's name selects, showed a bit of an output each.
+- **Cost or risk.** A unit that passes a sensitive output into a variable declared without
+  `sensitive = true` is refused, even when it would not show it; so is one that maps outputs
+  in a way the check cannot follow (a `for` expression over `dependency.<name>.outputs`, or
+  `inputs = merge(local.common.inputs, { ... })` where `common` is read from a file that has
+  dependency blocks of its own), and
+  one that uses a value read with `read_terragrunt_config` from a file with dependency blocks
+  in a `generate`, `remote_state`, or other Terragrunt setting. When such a unit fails after
+  its static check, it shows one withheld line, like any unit. An
+  output that its dependency does not mark sensitive is passed as it is: whether a value is a
+  secret is that workspace's choice, and an output derived from a secret but not marked
+  sensitive is shown like any other value. `can()` and `try()` in OpenTofu still show one
+  bit each of a sensitive value ([security-model.md](security-model.md#residual-risks)).
+- **How to change it.** Not configurable. Declare the variable `sensitive = true` (and mark
+  sensitive any output that uses it), or pass an output that is not sensitive.
+
+### A failed plan shows only its static errors
+
+- **Default.** A unit's errors come in two tiers. Before the runner loads any credential,
+  writes any state copy or credential file, or lets Terragrunt read a dependency's outputs, it
+  checks every unit as `tofu validate` would: a Terragrunt unit is prepared with dependency
+  outputs skipped and nothing the runner loaded in its environment, and what Terragrunt
+  generated is source-checked; `tofu init -backend=false` installs the modules (which are
+  source-checked) and the providers; `tofu validate -json` runs with no credential and no
+  state. Its errors (a typo, an unsupported argument, a reference to something undeclared,
+  `cidrhost("nope", 0)`) are shown in full, with file and line, and the unit is not planned.
+  Any failure after that shows one line for the unit and nothing else:
+  `unit "app": the plan failed after reading state and credentials; details are withheld
+  because they can contain secret values.`, followed by what you can do. No diagnostic is
+  shown, nor how many there were, nor any configuration a failed `generate` produced. Three
+  things are still shown: the runner's own words for a time limit or a cancellation, and
+  OpenTofu's "No value for required variable" for a plain OpenTofu root when it is the plan's
+  only error. While a unit plans, its progress says only that it is planning (and, every 15
+  seconds, for how long); the resource addresses, refresh count, and change counts of its plan
+  are held until the plan ends, and shown only for a unit that succeeded. A finding in code
+  Terragrunt prepared with the workspace's credentials or a dependency's outputs in reach
+  denies the run without listing the findings. Every operation works this way: plans, both
+  drift checks, and `generate`.
+- **Why.** One failed plan could return a whole secret. OpenTofu quotes the argument of a
+  failing function call even when it is sensitive (`cidrhost(random_password.db.result, 0)`
+  answers "invalid CIDR address:" and the password; `parseint`, `lookup`, `timeadd`,
+  `uuidv5`, and the other CIDR and time functions do the same, `jsondecode`, `urldecode`, and
+  `formatdate` show a character or two, and `substr()` first gets past exact-value scrubbing).
+  Providers echo their arguments, and Terragrunt quotes the values of an expression it fails
+  to evaluate. A condition's message is fixed, but which conditions fail is not: 992
+  preconditions of the form `substr(password, i, 1) != "c"` returned all 16 characters of a
+  password in one plan, and so did postconditions, output preconditions, and variable
+  validation in a child module. The progress a plan streams said the same: which resources
+  were planned before it failed, which were refreshed (a resource that depends on a failed one
+  is not), and the change counts. A plan that failed has no plan data, so the scrubber knew
+  only the secrets the runner loaded. Validate needs none of what makes those errors secret:
+  it treats every input variable as unknown, reads no state, and configures no provider, and
+  it runs before any of it exists in the run. The alternatives were rejected. A source rule
+  over functions that can fail and over conditions refused about 7% of this repository's own
+  condition lines, and still would not cover providers or Terragrunt. Structured diagnostics
+  without their text still show which sites failed. Scrubbing harder misses substrings,
+  transformations, and which-condition channels. Rate limits bound nothing when one plan is
+  enough.
+- **Cost or risk.** Errors that only a plan can find are opaque to the caller: a 403 or other
+  refusal from the cloud, a provider's error about live data, a precondition or a check that
+  fails on real values, a function given a value from state that it cannot use, a Terragrunt
+  input that fails on a real dependency output. The developer sees which unit failed and that it got past
+  `validate`, and nothing else. A failed `generate` returns no configuration, though OpenTofu
+  wrote one: which imports were generated before the plan failed could be chosen by a secret.
+  The full text is kept nowhere: the runner does not log tool output (it would put secrets in
+  the logs), so a platform admin who needs it runs the same plan with the workspace's access
+  (the workspace's read identity and its credentials). Each unit also costs an `init` without
+  a backend and a `validate` (a few seconds; more for a provider with a large schema, which
+  `validate` loads), and a Terragrunt unit one more preparation. A Terragrunt unit that reads
+  its dependencies' outputs from state but has `mock_outputs` not allowed for `plan` fails its
+  static check, where Terragrunt refuses to use them: allow them for `plan` (or remove them). Modules are
+  downloaded by the `init` without a backend, which has no credential either. Progress no
+  longer shows resource addresses while a plan runs, only when it has ended. What is left is
+  recorded in [security-model.md](security-model.md#residual-risks): one bit per unit per run
+  (whether it failed), `can()` and `try()` on a plan that succeeds, and timing.
+- **How to change it.** Not configurable. To see why a plan failed after `validate`, ask a
+  platform admin to run it with the workspace's access, or reproduce the failure with your
+  own access to an equivalent state.
+
 ### The source check never relies on where the bundle is
 
 - **Default.** The check evaluates paths under a made-up root. A value computed from a path
@@ -567,6 +826,33 @@ same way on both profiles.
   or comparison on a path; and an expression with more than 64 combinations of undecidable
   arms.
 - **How to change it.** Not configurable. Write such values as literals or inputs.
+
+### A parent-folder search that leaves the bundle is refused
+
+- **Default.** `find_in_parent_folders(name, fallback)` has a known value only when the
+  nearest match is a file inside the bundle. When nothing in the bundle matches, the call is
+  refused where it is written, whatever the fallback is. A match that is a directory, or a
+  directory holding both `terragrunt.hcl` and `terragrunt.hcl.json` when no name is given, is
+  refused too.
+- **Why.** Real Terragrunt keeps searching above the bundle, up to the file system root, and
+  uses the fallback only if nothing is found anywhere. A name such as `etc/hosts` with a
+  harmless fallback would pass a check that trusted the fallback, and then read a file of the
+  runner into the plan's inputs.
+- **Cost or risk.** The idiom of an optional parent file with a default
+  (`find_in_parent_folders("env.hcl", "default.hcl")` where `env.hcl` may be absent) is
+  refused, and so is a search that ends at a directory.
+- **How to change it.** Not configurable. Commit the optional file, or name the file by a
+  path inside the repository.
+
+### A data source that runs a program is refused
+
+- **Default.** `data "external"` and `data "local_command"` (the `hashicorp/local` provider,
+  from 2.6.0) are refused in submitted and generated code. Neither an approved provider nor
+  `catalog.data_source_allowlist` permits them.
+- **Why.** Both run an executable while the configuration is evaluated, with the runner's
+  environment.
+- **Cost or risk.** Configurations that shell out during a plan cannot be planned here.
+- **How to change it.** Not configurable.
 
 ### The state location is the same for every command
 
@@ -623,7 +909,7 @@ same way on both profiles.
   - *A message is held, not taken, until the run is claimed.* The warm runner receives a
     message hidden for 30 seconds, creates the run's claim, and only then deletes the
     message. If the claim fails for any reason other than another runner having the run
-    (after three tries), or the instance stops before it claims, the message is not deleted:
+    (after retrying for two minutes), or the instance stops before it claims, the message is not deleted:
     it is back on the queue when the 30 seconds end, and the job runs the run. After a failed
     claim the instance exits, so it does not take the same message again. The runner identity
     cannot change a message's visibility (Storage Queue Data Message Processor), so a run
@@ -675,7 +961,8 @@ same way on both profiles.
 
 ### Azure: Key Vault purge protection is off on minimal
 
-- **Default.** `key_vault_purge_protection = false` on `minimal`.
+- **Default.** `key_vault_purge_protection` is unset (`null`), which means `false` on
+  `minimal` and `true` on `hardened`.
 - **Why.** So `destroy` leaves nothing behind and the names can be reused at once.
 - **Cost or risk.** A deleted vault and its secrets can be purged before its retention period
   ends.
@@ -752,7 +1039,8 @@ same way on both profiles.
     peak, on the sample estate). The risk: a plan that needs more than 1 GiB is stopped on
     the warm instance and fails, where the job would have run it. A workspace with large
     provider sets or large states should raise the size, up to the job's (about 72 USD).
-    The default size has not run on a real deployment.
+    The default size ran on a real hardened deployment on 2026-11-26, with the warm
+    runner's conformance attacks.
   - **A job is started for every run, warm-served or not.** The API starts the job first and
     offers the run only once Cloud Run has accepted the execution, so a lost offer, a busy
     or absent instance, or a failed publish never loses a run: the job claims it. The price
@@ -971,7 +1259,9 @@ East US list prices (Azure retail prices API), computed, not read from a bill.
   ABAC condition (so other workspaces' state locations), and the activity log. An adopter's
   own Log Analytics workspaces, Logic Apps, and Container Apps jobs in that subscription lose
   the same reads, which a refresh does not need. Azure adds operations over time; one added
-  under another path would need adding here. Not yet shown on a real deployment.
+  under another path would need adding here. Run on a real deployment on 2026-11-24, where
+  the conformance suite's 13 attempts on such a scope all held
+  ([validation-azure.md](validation-azure.md#run-of-2026-11-24-hardened-profile)).
 - **How to change it.** Use narrower read scopes (resource groups other than the platform's,
   or another subscription), which get plain Reader. The list is
   `local.platform_data_actions` in `modules/azure-workspace/main.tf`.
@@ -1019,7 +1309,9 @@ East US list prices (Azure retail prices API), computed, not read from a bill.
   gateway in front of the API.
 - **Cost or risk.** If the ingress ever wrote more than one entry, or a client's address
   reached the API some other way, every client would share one per-address limit or a client
-  could choose its own. A live check that two clients get separate limits is still to run.
+  could choose its own. On real deployments of both profiles (2026-11-23 and 2026-11-24) two
+  clients got separate limits, and a forged `X-Forwarded-For` was limited on the client's
+  real address ([validation-azure.md](validation-azure.md#plan-api)).
 - **How to change it.** Not a root setting. Behind your own Front Door or Application
   Gateway, set `trusted_proxy_hops` in `modules/azure-platform` to 2.
 
@@ -1059,7 +1351,9 @@ East US list prices (Azure retail prices API), computed, not read from a bill.
   purpose ([deploy-azure.md](deploy-azure.md#destroy)). An Owner can still delete the storage
   account directly; Azure can recover a deleted account for 14 days. Locks cover the control
   plane: the API's own pruning of old records works as before. Table Storage has no soft
-  delete, so a deleted table is gone. Not yet run on a real deployment.
+  delete, so a deleted table is gone. Run on a real deployment on 2026-11-24: the locks
+  refused the deletes and `destroy`, and the guide's steps removed them
+  ([validation-azure.md](validation-azure.md#destroy-under-test-2026-11-24)).
 - **How to change it.** Not configurable per profile. To destroy, remove the locks from state
   and from Azure first ([deploy-azure.md](deploy-azure.md#destroy)).
 
@@ -1238,7 +1532,18 @@ The owner accepted this limit for this platform on 2026-11-22 and named per-run 
 as what an enterprise deployment should use ([how](#how-these-decisions-were-made)). The
 boundary between workspaces is not affected.
 
-On Azure the same holds, with one more path that is closed: Azure's create action
+Per-run credentials are a design, not built. On GCP the API would issue a downscoped access
+token (a Credential Access Boundary limited to the run's `out/` prefix) or signed URLs, and
+pass it as a second environment override of the job execution. On Azure it would issue a
+user delegation SAS with create permission only, which needs the right to request a user
+delegation key for the API's identity, and a way to hand it to one execution that the
+workspace's shared queue does not give. On both hosts the plan identity's standing create
+role on platform storage is then removed. What each host needs, and what is still unchecked,
+is in [deploy-production.md](deploy-production.md#runner-output-and-per-run-credentials).
+
+On Azure the same holds, with two differences. A run ID is easier to come by there: the
+runner's identity can receive messages from its own workspace's dispatch queue, and each
+message names a queued run. And there is one more path, which is closed: Azure's create action
 (`blobs/add/action`) also authorizes Append Block, so a runner could have created an append
 blob and kept appending to it, changing an object that already exists. The runner's condition
 allows the create action only as the `Blob.Write.WithTagHeaders` suboperation, which Azure
@@ -1342,6 +1647,34 @@ platform behaves today.
   signing in again does not help). On 2026-11-24 the API accepted tokens again 58 s after
   the apply ended. Change the list when nobody is planning, and retry after a minute.
 
+The run of 2026-11-26 on both hosts found these:
+
+- **On GCP, a drift check shows the hashes of an object's sensitive content.** The `google`
+  provider does not read a `google_storage_bucket_object`'s `content` back on refresh, so a
+  change to it shows only through `md5hash` and `crc32c`, which are the MD5 and CRC32C of the
+  sensitive content and are shown in clear. A short or guessable secret could be recovered
+  from them. The content itself is never shown. Keep secrets out of object content, or out
+  of the units your callers may drift-check.
+- **Generate of a secret resource emits a block that fails its own plan.** For
+  `google_secret_manager_secret_version`, the generated block sets both `secret_data` and
+  `secret_data_wo` (each from a sensitive variable), which the provider refuses together, so
+  the plan that follows generation fails ("one of `secret_data,secret_data_wo` must be
+  specified") and `iac generate` exits 1. For `azurerm_key_vault_secret` the same happens
+  with `value` and `value_wo`, and two dates are generated as empty strings. This is how
+  OpenTofu's own generation behaves for these types. The configuration is in the output and
+  the CLI says so; the secret's value is not. Keep one of the two attributes and fix what the
+  errors name.
+- **The redactor masks a secret's resource name.** In generated configuration for a
+  `google_secret_manager_secret_version`, `secret = "projects/..."` (the secret's name, not
+  its value) is shown as `[REDACTED]`, because the rule for secret-looking assignments
+  matches it. It fails closed; fill in the name yourself.
+- **A unit whose state is not onboarded gets a different refusal for a caller with one
+  workspace.** As [the CLI section of the README](../README.md#the-cli) says, `iac plan` of
+  such a unit falls back to the caller's only workspace, with a warning, so the platform
+  denies it with `location_rule` (exit 3). A caller with several workspaces is refused
+  locally with `not_onboarded` (exit 5) instead. Either way nothing is planned. A script
+  that tells the two cases apart by exit code should allow for both.
+
 ## Tool and provider versions
 
 ### Tool versions are pinned in versions.env only
@@ -1441,7 +1774,7 @@ can't accept it. The specification lists the same limits
 | The hardened profiles leave two paths open: Azure's Storage and Key Vault service endpoints, and on GCP every Google API, with Secret Manager and Firestore reachable from any network | Azure: the service endpoints are what let the platform's storage and vault firewalls admit the runners' subnet. GCP: a project without an organization has no control for either | Azure: private endpoints instead, about 22 USD a month for three (not created by the root). GCP: an organization with VPC Service Controls. See [above](#accepted-limits-of-the-hardened-profiles) |
 | On GCP a local agent marks itself as `local_agent` with a request header, so a developer's tool can leave the mark out | Every developer token on GCP comes from gcloud's client; a second client needs a console step, since Google's API for creating OAuth clients is gone and its replacement needs an organization. On Azure the agent's token comes from its own client. The mark is for the audit trail on both hosts, not a boundary | Run the agent as a cloud agent or service caller with its own assignment. See [the local-agent mark](#the-local-agent-mark-is-for-the-audit-trail-not-a-boundary) |
 | Anyone with `drift` in a workspace, a developer included, can record a commit that others then check | The platform cannot read the repository, so it cannot verify that a commit is on the default branch; only a GitHub Actions caller's upload is bound to the commit its token names. Every result names the commit and who uploaded it | Give `drift` only to a CI identity that runs on the default branch, and `plan` to developers. See [drift checks](#drift-checks-need-the-repositorys-code) |
-| On Azure, a workspace's next run can wait until Container Apps marks a finished execution done: once, 19 minutes (two of the twelve timed plans took 20 and 30 minutes; the 30-minute one was a CLI fault, since fixed) | Container Apps' job scaler counts executions it still shows as running against queued runs, and the platform cannot tell such an execution from a run in progress. The job's replica timeout, the run time limit plus 5 minutes, bounds the wait | A shorter `run_timeout_minutes`, or the warm runner, which takes runs from the queue without the scaler (not yet run on a real Azure deployment). See [known limits](#known-limits-found-on-real-deployments) |
+| On Azure, a workspace's next run can wait until Container Apps marks a finished execution done: once, 19 minutes (two of the twelve timed plans took 20 and 30 minutes; the 30-minute one was a CLI fault, since fixed) | Container Apps' job scaler counts executions it still shows as running against queued runs, and the platform cannot tell such an execution from a run in progress. The job's replica timeout, the run time limit plus 5 minutes, bounds the wait | A shorter `run_timeout_minutes`, or the warm runner, which takes runs from the queue without the scaler (run on a real Azure deployment on 2026-11-23, [validation.md](validation.md#sc-002-the-azure-warm-runner)). See [known limits](#known-limits-found-on-real-deployments) |
 | Destroying a GCP deployment turns the project's Data Access audit logs off, leaves the default compute service account without Editor, and needs a second pass about two hours later for the network | The audit configuration exists only at project level, and Cloud Run holds addresses in the runner subnet after the last job | One deployment per dedicated project; `deprivilege_default_service_accounts = false` leaves Editor alone. See [project-wide changes](#gcp-project-wide-changes) |
 | The steps that close GCP minimal exceptions 1 to 3 (VPC Service Controls, the organization policy `storage.restrictAuthTypes`, an internal-only OAuth consent screen) and a billing budget have never been tried | The test project has no organization and the deployer no billing-account rights | Apply and check them in your organization; each is described in [the exceptions](#accepted-exceptions-on-the-gcp-minimal-profile) |
 | On GCP, a project starts at most 60 job runs a minute in a region by default, so a burst of more than about 150 runs at once has some refused with "try again" | A Google quota; every run starts a job, warm-served or not, and the API retries a refusal for 90 seconds. Nothing runs twice or is lost silently | Ask Google for a higher quota |

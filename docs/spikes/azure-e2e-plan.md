@@ -1,5 +1,11 @@
 # Check: one real speculative plan, end to end, on Azure
 
+This page is a dated record of an experiment run while the platform was being designed, kept
+as the evidence behind a design decision. It is for readers who want to check that evidence;
+you do not need it to deploy or operate the platform. It describes the code, names, and
+defaults of its date, which may have changed since: current behaviour is in
+[decisions.md](../decisions.md) and the deployment guides.
+
 Not a numbered spike: the first time the platform ran a plan on a cloud. Until now
 `deploy/azure` had only been applied with placeholder images
 ([azure-deploy-check.md](azure-deploy-check.md)). Run on 2026-11-19 (UTC), region `eastus`,

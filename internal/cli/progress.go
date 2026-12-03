@@ -20,6 +20,7 @@ func progressLine(body string) string {
 			Add, Change, Destroy, Import int
 		} `json:"counts"`
 		ExitCode *int `json:"exit_code"`
+		Elapsed  int  `json:"elapsed_s"`
 	}
 	if !strings.HasPrefix(body, "{") || json.Unmarshal([]byte(body), &p) != nil || p.Phase == "" {
 		return body
@@ -27,6 +28,13 @@ func progressLine(body string) string {
 	switch p.Phase {
 	case "start":
 		return "starting"
+	case "validate":
+		return "checking the code (tofu validate, with no credentials)"
+	case "planning":
+		if p.Elapsed > 0 {
+			return fmt.Sprintf("planning (%d s)", p.Elapsed)
+		}
+		return "planning"
 	case "refresh":
 		return fmt.Sprintf("refreshed %d resources", p.Count)
 	case "plan", "drift":

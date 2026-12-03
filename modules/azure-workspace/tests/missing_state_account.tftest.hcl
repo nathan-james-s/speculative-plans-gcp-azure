@@ -8,9 +8,22 @@
 # grant's configuration is evaluated with no account ID; that must still work,
 # or a platform whose state account was deleted first can't be destroyed.
 #
+# What this file proves, and what it does not. Neither tool's test command can
+# run a destroy plan (`plan_options { mode }` takes normal or refresh-only
+# only, checked with the OpenTofu and Terraform versions in versions.env), and
+# the destroy each tool runs at the end of a test file uses the variables and
+# overrides of the run that applied, where the account is still found. So:
+#
+#   - proven here: the refresh-only plan that a destroy starts with evaluates
+#     the grant's scope with the account gone and gets a string, not an error
+#     (with "${null}/..." that run fails), and a normal plan still refuses the
+#     missing account;
+#   - not proven here: a whole `destroy` of a platform whose state account was
+#     deleted first. That needs a real state and a real destroy, against a real
+#     deployment.
+#
 # The file's mock finds no account. The first run finds it (override_data) and
-# applies, as a deploy would; the later runs, and the test's own destroy at the
-# end, run after the account is gone.
+# applies, as a deploy would; the later runs plan after the account is gone.
 
 mock_provider "azurerm" {
   mock_data "azurerm_resources" {
@@ -89,10 +102,8 @@ run "deploy_with_the_account" {
 
 # The account is gone. The refresh a destroy starts with (where preconditions
 # are warnings) works out the grant's scope, which must still be a string: with
-# "${null}/..." it failed with "Invalid template interpolation value". Neither
-# tool's test command runs a destroy plan, and its own destroy at the end uses
-# the configuration of the run that applied, so this run checks the value that
-# destroy works out.
+# "${null}/..." it failed with "Invalid template interpolation value". This is
+# that refresh, as a refresh-only plan, and it checks the value it works out.
 run "refresh_after_the_account_is_gone" {
   command = plan
   plan_options {
@@ -116,5 +127,6 @@ run "a_missing_account_is_still_refused_on_a_normal_plan" {
   expect_failures = [azurerm_role_assignment.state]
 }
 
-# The test's own destroy after this run is the second `destroy` of a partly
-# destroyed platform: it must plan and finish with the account gone.
+# The destroy the test command runs after this file is not the destroy of a
+# platform whose account is gone: it uses the first run's variables and
+# overrides, where the account is found (see the top of the file).

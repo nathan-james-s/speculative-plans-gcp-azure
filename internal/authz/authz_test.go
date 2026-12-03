@@ -305,16 +305,121 @@ func TestLimiter(t *testing.T) {
 	if !l.Allow("a") {
 		t.Fatal("bucket did not refill")
 	}
-	l.maxKeys = 3
 	now = now.Add(time.Hour)
-	for _, k := range []string{"x", "y", "z"} {
-		l.Allow(k)
+	if l.Allow("idle"); len(l.buckets) != 1 {
+		t.Errorf("idle keys were not swept: %d buckets", len(l.buckets))
 	}
-	if l.Allow("w") {
-		t.Error("key table grew past its bound")
+}
+
+// A full table never refuses a new key: the keys used longest ago make room,
+// the table stays within its bound, and keys in use keep their state.
+func TestLimiterEvictsRatherThanRefusing(t *testing.T) {
+	now := time.Unix(0, 0)
+	l := NewLimiter(60, 1, func() time.Time { return now })
+	l.maxKeys = 20
+	// Twenty clients, each at its limit, one a millisecond.
+	for i := range 20 {
+		now = now.Add(time.Millisecond)
+		k := fmt.Sprintf("client-%02d", i)
+		if !l.Allow(k) || l.Allow(k) {
+			t.Fatalf("%s: burst of 1 not enforced", k)
+		}
 	}
-	now = now.Add(time.Hour)
-	if !l.Allow("w") {
-		t.Error("idle keys were not swept")
+	// Nothing is idle long enough to sweep, and the table is full: a flood of
+	// new keys is still served, each within its own limit.
+	for i := range 100 {
+		now = now.Add(time.Millisecond)
+		k := fmt.Sprintf("new-%03d", i)
+		if !l.Allow(k) {
+			t.Fatalf("%s was refused because the table is full", k)
+		}
+		if l.Allow(k) {
+			t.Fatalf("%s: a new key in a full table has no limit", k)
+		}
+		if len(l.buckets) > l.maxKeys {
+			t.Fatalf("%d buckets, bound %d", len(l.buckets), l.maxKeys)
+		}
+	}
+	// The most recently used keys are the ones kept, still at their limit.
+	if l.Allow("new-099") {
+		t.Error("the most recent key lost its bucket")
+	}
+	if _, kept := l.buckets["client-00"]; kept {
+		t.Error("the key used longest ago was kept while newer ones were evicted")
+	}
+}
+
+// Eviction takes the keys used longest ago, a tenth of the table at a time.
+func TestLimiterEvictionOrder(t *testing.T) {
+	now := time.Unix(0, 0)
+	l := NewLimiter(60, 5, func() time.Time { return now })
+	l.maxKeys = 30
+	for i := range 30 {
+		now = now.Add(time.Millisecond)
+		l.Allow(fmt.Sprintf("k%02d", i))
+	}
+	now = now.Add(time.Millisecond)
+	l.Allow("k00") // the oldest key is used again
+	now = now.Add(time.Millisecond)
+	if !l.Allow("newcomer") {
+		t.Fatal("newcomer refused")
+	}
+	for _, gone := range []string{"k01", "k02", "k03"} {
+		if _, ok := l.buckets[gone]; ok {
+			t.Errorf("%s, among the three used longest ago, was kept", gone)
+		}
+	}
+	for _, kept := range []string{"k00", "k04", "k29", "newcomer"} {
+		if _, ok := l.buckets[kept]; !ok {
+			t.Errorf("%s was evicted", kept)
+		}
+	}
+	if len(l.buckets) != 28 {
+		t.Errorf("%d buckets after evicting a tenth of 30 and adding one, want 28", len(l.buckets))
+	}
+}
+
+// SeesRun: an admin sees every run; anyone else must be the requester and be
+// assigned to the run's workspace now. The operations the assignment allows and
+// the caller type don't matter: the rule is assignment.
+func TestSeesRun(t *testing.T) {
+	run := func(principal, ws string) model.Run {
+		return model.Run{ID: "r", Workspace: ws, Requester: model.Requester{Principal: principal}}
+	}
+	assigned := func(id auth.Identity, ops []model.Operation, workspaces ...string) Caller {
+		c := Caller{Identity: id}
+		for _, ws := range workspaces {
+			c.Assignments = append(c.Assignments, model.Assignment{Principal: id.Principal, Workspace: ws, CallerType: model.CallerDeveloper, Operations: ops})
+		}
+		return c
+	}
+	plan := []model.Operation{model.OpPlan}
+	dev := auth.Identity{Principal: "entra:dev"}
+	localAgent := auth.Identity{Principal: "entra:dev", AgentClient: true}
+	cloudAgent := auth.Identity{Principal: "github:1/2", CallerType: model.CallerCloudAgent}
+	service := auth.Identity{Principal: "google:sa@example.com", CallerType: model.CallerService}
+	for _, tc := range []struct {
+		name string
+		c    Caller
+		run  model.Run
+		want bool
+	}{
+		{"requester assigned to the run's workspace", assigned(dev, plan, "a", "b"), run("entra:dev", "a"), true},
+		{"requester assigned elsewhere only", assigned(dev, plan, "b"), run("entra:dev", "a"), false},
+		{"requester with no assignment", assigned(dev, plan), run("entra:dev", "a"), false},
+		{"another caller assigned to the workspace", assigned(dev, plan, "a"), run("entra:other", "a"), false},
+		{"a run with no requester", assigned(dev, plan, "a"), run("", "a"), false},
+		{"assignment narrowed to another operation", assigned(dev, []model.Operation{model.OpDrift}, "a"), run("entra:dev", "a"), true},
+		{"local agent of an assigned developer", assigned(localAgent, plan, "a"), run("entra:dev", "a"), true},
+		{"local agent of a developer removed from the workspace", assigned(localAgent, plan, "b"), run("entra:dev", "a"), false},
+		{"cloud agent with its repository entry", assigned(cloudAgent, plan, "a"), run("github:1/2", "a"), true},
+		{"cloud agent whose repository entry was removed", assigned(cloudAgent, plan, "b"), run("github:1/2", "a"), false},
+		{"service caller with its entry", assigned(service, plan, "a"), run("google:sa@example.com", "a"), true},
+		{"service caller whose entry was removed", assigned(service, plan, "b"), run("google:sa@example.com", "a"), false},
+		{"admin with no assignment", Caller{Identity: auth.Identity{Principal: "entra:admin"}, Admin: true}, run("entra:dev", "a"), true},
+	} {
+		if got := tc.c.SeesRun(tc.run); got != tc.want {
+			t.Errorf("%s: SeesRun = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

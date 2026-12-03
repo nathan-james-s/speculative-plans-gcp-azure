@@ -1,9 +1,10 @@
 # The egress proxy: one small VM that allowlists by TLS server name.
 #
-# - No public IP, and no SSH: the image's SSH server is removed at first boot,
-#   the network security group refuses every inbound connection except TCP 443
-#   from the environment subnet, and the only key Azure is given is one nobody
-#   holds (below).
+# - No public IP, and no SSH: the image's SSH server is stopped and masked at
+#   first boot (cloud-init.yaml.tftpl; the package stays installed, because the
+#   Azure VM agent depends on it), the network security group refuses every
+#   inbound connection except TCP 443 from the environment subnet, and the only
+#   key Azure is given is one nobody holds (below).
 # - Configured once, at first boot, from custom data (cloud-init.yaml.tftpl).
 #   Nothing configures it later; a change to the allowlist replaces the VM.
 # - Patched automatically: Azure installs critical and security updates in the
@@ -66,7 +67,7 @@ resource "azurerm_linux_virtual_machine" "proxy" {
   # private key: its 32 key bytes are the SHA-256 of a fixed sentence, so nobody
   # can hold the matching private key. Reproduce it with
   #   python3 -c 'import hashlib,base64,struct as s; k=hashlib.sha256(b"speculative-plans: the egress proxy has no SSH key").digest(); f=lambda b: s.pack(">I",len(b))+b; print(base64.b64encode(f(b"ssh-ed25519")+f(k)).decode())'
-  # The SSH server is removed at first boot anyway.
+  # The SSH server is stopped and masked at first boot anyway.
   admin_ssh_key {
     username   = "specplan"
     public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAYEUrWrjwNgLZsOP1ioxlR8LDS1/mpGhtjcWD711vsb no-private-key"

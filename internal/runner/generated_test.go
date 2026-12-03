@@ -371,7 +371,11 @@ func TestAllowDependencyTemporaryOutputDirs(t *testing.T) {
 	if msg, _ := round(map[string]string{"999": backend}); !strings.Contains(msg, "whose outputs this run does not read") {
 		t.Errorf("a dependency outside the workspace: %q", msg)
 	}
-	if msg, _ := round(map[string]string{"115": "terraform {\n  backend \"gcs\" {\n    credentials = \"/tmp/k.json\"\n  }\n}\n"}); !strings.Contains(msg, "live/network/.terragrunt-cache/115/backend.tf") {
+	// Terragrunt prepared it with the workspace's credentials in reach, so
+	// the findings are withheld (failure.go): the denial names the dependency
+	// only.
+	if msg, _ := round(map[string]string{"115": "terraform {\n  backend \"gcs\" {\n    credentials = \"/tmp/k.json\"\n  }\n}\n"}); !strings.Contains(msg, `"live/network"`) ||
+		!strings.Contains(msg, "findings are withheld") || strings.Contains(msg, "backend.tf") {
 		t.Errorf("a refused backend argument: %q", msg)
 	}
 	// A backend file the rules allow, naming state other than the
@@ -471,15 +475,15 @@ func TestGeneratedFileIsDeniedBeforeInit(t *testing.T) {
 	if !strings.Contains(msg, "app/extra.tf:2: "+rules.TFNonsensitive) || strings.Contains(msg, "main.tf") || strings.Contains(msg, localBackendFile) {
 		t.Errorf("denial:\n%s", msg)
 	}
+	// The static tier's preparation (static.go), the first, finds it.
 	inits := 0
 	for _, c := range f.proc.commands() {
 		switch sub(c) {
-		case "init":
-			if !preparing(c) {
-				t.Errorf("init ran: %v", c.Args)
-			}
+		case "prepare-static":
 			inits++
-		case "plan", "show", "providers":
+		case "init":
+			t.Errorf("init ran: %v", c.Args)
+		case "plan", "show", "providers", "validate":
 			t.Errorf("%s ran", sub(c))
 		}
 	}
@@ -521,7 +525,12 @@ func TestGeneratedCodeThatCantBeLocatedIsDenied(t *testing.T) {
 				shim := envValue(c.Env, "TG_TF_PATH")
 				data, err := os.ReadFile(shim) // #nosec G304 -- the runner's own shim
 				must(t, err)
+				// The static tier (static.go) prepares the unit first, with
+				// its own record; either preparation must deny the run.
 				rec := filepath.Join(f.cfg.WorkDir, "gen", "unit-0000.dirs")
+				if strings.HasPrefix(filepath.Base(shim), staticShimName) {
+					rec = filepath.Join(f.cfg.WorkDir, "gen", "unit-0000.static.dirs")
+				}
 				dir := line
 				if strings.HasPrefix(line, "..") {
 					dir = filepath.Join(c.Dir, line)

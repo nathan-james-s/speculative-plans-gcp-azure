@@ -1,4 +1,4 @@
-# Preflight (T057): fails at plan time, naming the missing right, before
+# Preflight: fails at plan time, naming the missing right, before
 # anything is created. The checks are in ./preflight; see its main.tf.
 module "preflight" {
   source = "./preflight"

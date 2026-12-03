@@ -75,8 +75,10 @@ iac plan
 
 Expected: the CLI's "run accepted" line within a few seconds of the command (SC-002 asks for
 10), the runner's own progress lines later (the runner job starting: 27 to 59 seconds after the
-command on Azure in 10 of 12 measured plans, 66 to 86 seconds on GCP; on GCP with the
-workspace's warm runner on, 3 to 8 seconds), the whole plan within 4 minutes; a plan showing the edit; exit code 2; the planted secret appears in
+command on Azure in 10 of 12 measured plans, 66 to 86 seconds on GCP; with the workspace's
+warm runner on, 3 to 8 seconds on GCP, and on Azure 3 to 5 seconds when runs are five
+minutes or more apart and up to 43 seconds back to back, when the job serves most of them),
+the whole plan within 4 minutes; a plan showing the edit; exit code 2; the planted secret appears in
 no output. Then:
 
 - `iac plan` with no edits: exit code 2 again in the `app` unit on both hosts, because every
@@ -221,7 +223,9 @@ the new workspace's unit with `--workspace` naming the first is denied by the
 `location_rule` check, exit 3); removing the entry and applying makes requests for its units
 fail: `iac plan` in one of them exits 5 with "its state location is not onboarded to any
 workspace" (the API's `not_onboarded`), and naming the removed workspace with `--workspace`
-exits 4 (`authorization`, not assigned). Section 4's `mixed` workspace serves for this on
+exits 4 (`authorization`, not assigned). A caller left with exactly one workspace sees a
+different refusal for the plain `iac plan`: the CLI says the location is not onboarded, uses
+that one workspace, and the run is denied by `location_rule` (exit 3). Section 4's `mixed` workspace serves for this on
 Azure. If the workspace had state in the other cloud, export `crosscloud_inputs` again and
 apply the cross-cloud root after removing it, or its identity in the other cloud keeps its read
 access ([deploy/crosscloud](../../deploy/crosscloud/README.md#when-workspaces-change)).
@@ -286,11 +290,17 @@ the network, so set the planted secret through Resource Manager
 Expected: the conformance suite's `TestRunnerEgressAllowlist` holds all 9 attempts instead of
 the minimal profile's documented exception, and `TestPlatformStoresRefuseOtherNetworks` holds
 from an address outside `operator_cidrs` (from inside, storage lets requests through to access
-control and the suite reports them inconclusive). Recorded:
-[docs/validation-azure.md](../../docs/validation-azure.md#run-of-2026-11-21-hardened-profile),
-which ran the conformance suite on `Standard_D1pls_v7` because the test subscription had no
-quota for the default size. The default size, and sections 2 and 4 to 7 beyond two CLI plans,
-have not run on the Azure hardened profile.
+control and the suite reports them inconclusive, so run that test again from outside:
+`SPECPLAN_CONFORMANCE_HOST=azure go test -count=1 -run TestPlatformStoresRefuseOtherNetworks ./tests/conformance/`).
+Recorded: the runs of
+[2026-11-21](../../docs/validation-azure.md#run-of-2026-11-21-hardened-profile) and
+[2026-11-24](../../docs/validation-azure.md#run-of-2026-11-24-hardened-profile), both on
+`Standard_D1pls_v7` because the test subscription had no quota for the default size. On
+2026-11-24 the full suite ran with the warm runner on, with plans of five units (one with
+`gcs` state, section 4) and a plan and a drift check as an Entra agent identity. The default
+size has not run, and this guide has not been walked section by section on the Azure
+hardened profile: a developer's drift check, generate, the MCP tools, and onboarding a
+workspace (sections 5 to 7) have not run there.
 
 ### GCP host
 

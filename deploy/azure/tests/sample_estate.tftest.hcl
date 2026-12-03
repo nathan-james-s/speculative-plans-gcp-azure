@@ -186,7 +186,7 @@ run "sample_workspaces_read_only_their_own_prefix_of_the_sample_container" {
     condition     = length(local.workspaces["network-prod"].read_scopes) == 0
     error_message = "network-prod reads no live resources"
   }
-  # The guard every workspace module applies to the others' locations (T075)
+  # The guard every workspace module applies to the others' locations
   # sees the sample's, so an adopter workspace can't claim the sample's state.
   assert {
     condition = (length([for l in local.state_locations : l if l.workspace == "payments-dev" && l.account == "stspecplanstateeceb56" && l.prefix == "payments-dev/"]) == 1 &&

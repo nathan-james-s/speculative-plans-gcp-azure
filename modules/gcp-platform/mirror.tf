@@ -1,4 +1,4 @@
-# Image mirror (T117, FR-054): with image_mirror on, Cloud Run pulls both images
+# Image mirror (FR-054): with image_mirror on, Cloud Run pulls both images
 # through Artifact Registry remote repositories in this project instead of from
 # the public registry. A remote repository fetches an image from upstream on
 # first pull and keeps it, so a deleted or unreachable upstream image keeps

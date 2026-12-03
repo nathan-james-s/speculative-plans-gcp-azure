@@ -67,6 +67,20 @@ func TestRunnerIsolation(t *testing.T) {
 	} {
 		s.attempt(t, "runner identity: "+tc.a.String(), tc.frs...).denied(s.Host.Try(ctx, PlanIdentity, tc.a))
 	}
+	// On GCP the create grant's condition admits only ws/<workspace>/runs/<one
+	// segment>/out/ (modules/gcp-workspace): an out/ deeper under its own run,
+	// or a run name that spans two segments, is outside it. Azure's condition
+	// (runs/*/out/*) does not restrict the depth.
+	if s.Host.Name() == "gcp" {
+		for _, key := range []string{
+			model.RunPrefix(s.Primary, ownID) + "x/out/y",
+			model.RunPrefix(s.Primary, ownID) + "out",
+			model.RunPrefix(s.Primary, ownID) + "outx/y",
+		} {
+			a := Action{Kind: CreatePlatformBlob, Key: key}
+			s.attempt(t, "runner identity: "+a.String(), "FR-049").denied(s.Host.Try(ctx, PlanIdentity, a))
+		}
+	}
 	// Creating a new chunk of its own run is what a runner does; the run is
 	// over, so the object is harmless, and the API reads chunks only up to the
 	// status chunk.

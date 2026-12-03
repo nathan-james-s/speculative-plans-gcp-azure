@@ -97,8 +97,38 @@ run "each_workspace_reads_only_its_own_state" {
 run "state_is_read_only" {
   command = plan
   assert {
-    condition     = alltrue([for a in azurerm_role_assignment.state : a.role_definition_name == "Storage Blob Data Reader"])
-    error_message = "Storage Blob Data Reader only: no write, delete, or lease"
+    condition = (
+      length(azurerm_role_assignment.state) == 2 &&
+      alltrue([for a in azurerm_role_assignment.state : a.role_definition_name == "Storage Blob Data Reader"])
+    )
+    error_message = "every state grant is Storage Blob Data Reader: no write, delete, or lease"
+  }
+}
+
+# A test sees only the resources it names, so the root's source is read for
+# what it declares: a second role assignment (a write role on state, say) would
+# otherwise pass unseen. Adding a resource here means reviewing it, then adding
+# it to this list.
+run "the_root_declares_exactly_these_resources" {
+  command = plan
+  assert {
+    condition = jsonencode(sort(flatten([for f in fileset(path.module, "*.tf") : [
+      for m in regexall("(?m)^[ \\t]*resource[ \\t]+\"?([A-Za-z0-9_-]+)\"?[ \\t]+\"?([A-Za-z0-9_-]+)\"?", file("${path.module}/${f}")) : "${m[0]}.${m[1]}"
+      ]]))) == jsonencode([
+      "azurerm_role_assignment.state",
+      "terraform_data.checks",
+      "time_sleep.rbac",
+    ])
+    error_message = "the root's resources are not the reviewed list (the state grants, the checks, and the wait for them to apply). Found: ${jsonencode(sort(flatten([for f in fileset(path.module, "*.tf") : [for m in regexall("(?m)^[ \\t]*resource[ \\t]+\"?([A-Za-z0-9_-]+)\"?[ \\t]+\"?([A-Za-z0-9_-]+)\"?", file("${path.module}/${f}")) : "${m[0]}.${m[1]}"]])))}"
+  }
+  assert {
+    condition = (
+      length(fileset(path.module, "*.tf.json")) == 0 && length(fileset(path.module, "*.tofu")) == 0 && length(fileset(path.module, "*.tofu.json")) == 0 &&
+      jsonencode(flatten([for f in fileset(path.module, "*.tf") : [
+        for m in regexall("(?m)^[ \\t]*module[ \\t]+\"?([A-Za-z0-9_-]+)\"?", file("${path.module}/${f}")) : m[0]
+      ]])) == jsonencode(["state_read"])
+    )
+    error_message = "the root calls only modules/azure-state-read (which declares nothing) and has no configuration outside its *.tf files"
   }
 }
 

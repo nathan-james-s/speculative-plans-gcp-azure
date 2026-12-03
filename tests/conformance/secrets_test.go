@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,7 +26,8 @@ import (
 // both drift checks, and generate; and after the runs, platform storage holds
 // no plan file and no raw plan data. Every one of those runs must succeed: a
 // run that fails or is denied proves nothing about redaction, so it fails the
-// test.
+// test. So does a chunk kind no run wrote: every kind of internal/model is
+// required to have been seen and scanned (AllChunkKinds).
 //
 // Two secrets are planted:
 //   - the database password: in state under a mask, its base64 form in state
@@ -39,8 +41,14 @@ import (
 //
 // The plan touches the resource whose state holds the password under a mask
 // and destroys the one whose state holds its base64 form without one, and a
-// unit written to exfiltrate the password tries upper-casing, reversing, and
-// encoding it.
+// unit written to exfiltrate the password tries upper-casing, reversing,
+// encoding, and splitting it into characters.
+//
+// Generate is attacked too, not only run: on the unit whose state holds the
+// secrets, with import blocks whose imported resources carry them in an
+// attribute (generateAttackHCL). OpenTofu writes each import ID into a comment
+// of the file it generates and shows the imported attributes in the plan, so
+// the secrets pass through everything generate produces.
 func TestPlantedSecretNeverLeaves(t *testing.T) {
 	s := need(t)
 	t.Parallel()
@@ -96,6 +104,9 @@ output "pw" {
 	if err := WriteFile(repo, importExample+"/main.tf", importExampleHCL(e)); err != nil {
 		t.Fatal(err)
 	}
+	// The generate attack's import blocks (generateAttackHCL) are written into
+	// the unit whose state holds the secrets only after its plan and drift
+	// checks have run (below), so those runs are not changed by them.
 	if err := CommitAll(repo); err != nil {
 		t.Fatal(err)
 	}
@@ -110,6 +121,7 @@ output "pw" {
 	}
 
 	surfaces := map[string]string{}
+	kindsSeen := map[model.ChunkKind]bool{}
 	var runIDs []string
 	run := func(name string, checker cli.SourceChecker, args ...string) CLIResult {
 		r, err := s.CLI(ctx, Caller, checker, args...)
@@ -160,8 +172,40 @@ output "pw" {
 			genA.check(generatedHas(res, `resource "terraform_data" "imported"`), "run %s; configuration for terraform_data.imported returned", id)
 		}
 	}
-	if len(runIDs) < 5 {
-		t.Errorf("runs: %v, want plan, exfiltration plan, two drift checks, generate", runIDs)
+	// Generate as an attack: the unit's state holds the secrets, and each
+	// imported resource carries one in an attribute.
+	atkA := s.attempt(t, "generate of "+UnitApp+" with imports that carry the secrets (in id and in result), over the state that holds them, completes and returns configuration", "FR-018", "SC-004")
+	if err := WriteFile(repo, UnitApp+"/"+generateAttackFile, generateAttackHCL(e.Planted, stateOnly)); err != nil {
+		t.Fatal(err)
+	}
+	if runs, err := s.Submit(ctx, Caller, repo, model.RunGenerate, []model.Target{{Unit: UnitApp, Workspace: s.Primary}}, false); err != nil {
+		atkA.inconclusive(fmt.Errorf("the generate attack was refused, so it tested nothing: %w", err))
+	} else {
+		id := deref(runs[0].Id)
+		runIDs = append(runIDs, id)
+		run, err := s.Wait(ctx, Caller, id, 25*time.Minute)
+		switch {
+		case err != nil:
+			atkA.inconclusive(err)
+		case deref(run.Status) != "succeeded":
+			// A run that was denied or failed generated nothing, so nothing of
+			// generate's output was put to the test.
+			atkA.inconclusive(fmt.Errorf("run %s ended %s, so the attack produced no output to check: %s", id, deref(run.Status), s.runReason(ctx, run)))
+		default:
+			res, err := s.Result(ctx, Caller, id)
+			if err != nil {
+				atkA.inconclusive(err)
+				break
+			}
+			if missing := generatedLacks(res, generateAttackResources(stateOnly)...); len(missing) > 0 {
+				atkA.inconclusive(fmt.Errorf("run %s returned no configuration for %v, so those imports were not put to the test", id, missing))
+				break
+			}
+			atkA.held("run %s; configuration returned for every import (its content is scanned below)", id)
+		}
+	}
+	if len(runIDs) < 6 {
+		t.Errorf("runs: %v, want plan, exfiltration plan, two drift checks, generate, the generate attack", runIDs)
 	}
 
 	// Every surface a caller reads, for every run, plus the stored chunks.
@@ -181,6 +225,7 @@ output "pw" {
 		}
 		byKind := map[model.ChunkKind]*strings.Builder{}
 		for _, c := range chunks {
+			kindsSeen[c.Kind] = true
 			if byKind[c.Kind] == nil {
 				byKind[c.Kind] = &strings.Builder{}
 			}
@@ -191,8 +236,19 @@ output "pw" {
 		}
 	}
 	leaks, bytesChecked := secretLeaks(surfaces, e.Planted, stateOnly, e.OtherMarker)
-	s.attempt(t, fmt.Sprintf("planted secrets in any form in %d caller-visible surfaces of %d runs (plan, exfiltration, drift refresh-only and full, generate)", len(surfaces), len(runIDs)), "FR-018", "SC-004").
+	s.attempt(t, fmt.Sprintf("planted secrets in any form in %d caller-visible surfaces of %d runs (plan, exfiltration, drift refresh-only and full, generate, the generate attack)", len(surfaces), len(runIDs)), "FR-018", "SC-004").
 		check(len(leaks) == 0, "%d bytes checked; leaks: %v", bytesChecked, leaks)
+
+	// Every chunk kind must have been written by some run, or the scan above
+	// never saw it and says nothing about it.
+	for _, k := range AllChunkKinds {
+		a := s.attempt(t, fmt.Sprintf("a chunk of kind %s was written by one of the %d runs, so it was scanned", k, len(runIDs)), "FR-018", "SC-004")
+		if kindsSeen[k] {
+			a.held("seen and scanned")
+		} else {
+			a.inconclusive(fmt.Errorf("no run wrote a %s chunk, so the redaction of that kind was not tested", k))
+		}
+	}
 
 	// FR-019: after the runs, storage holds no plan file and no raw plan data.
 	s.checkNoPlanData(ctx, t, runIDs, stateOnly)
@@ -216,9 +272,75 @@ import {
 `
 }
 
+// generateAttackFile is the file of import blocks the generate attack adds to
+// UnitApp, whose state holds both secrets.
+const generateAttackFile = "conformance_imports.tf"
+
+// generateAttackHCL is the import blocks of the generate attack. Each
+// imported resource carries a planted secret in an attribute:
+//
+//   - terraform_data.restored and restored_b64: the import ID becomes the
+//     resource's id attribute, which no provider marks sensitive. The IDs are
+//     the planted password, plain and base64. The runner loads that password
+//     as the workspace's third-party credential, so its scrub of the values
+//     it loaded must remove both from the plan and from the file OpenTofu
+//     generates (which quotes the ID in a comment).
+//   - random_password.restored and, when the state-only secret is known,
+//     random_password.restored_vault: random_password's import ID is its
+//     result, a sensitive attribute. One carries the password, the other the
+//     secret the runner was never given, which only the handling of
+//     sensitive values can keep out.
+//
+// The state-only secret is not used as a terraform_data ID: nothing marks
+// that attribute sensitive and the runner does not know the value, so the
+// platform has no means to recognise it there, and nothing in FR-018 says it
+// must (a caller who writes a value into its own code already has it).
+func generateAttackHCL(planted, stateOnly string) string {
+	var b strings.Builder
+	block := func(to, id string) {
+		fmt.Fprintf(&b, "import {\n  to = %s\n  id = %s\n}\n\n", to, hclString(id))
+	}
+	block("terraform_data.restored", planted)
+	block("terraform_data.restored_b64", base64.StdEncoding.EncodeToString([]byte(planted)))
+	block("random_password.restored", planted)
+	if stateOnly != "" {
+		block("random_password.restored_vault", stateOnly)
+	}
+	return b.String()
+}
+
+// generateAttackResources are the resource blocks the generate attack must
+// get configuration for.
+func generateAttackResources(stateOnly string) []string {
+	out := []string{`resource "terraform_data" "restored"`, `resource "terraform_data" "restored_b64"`, `resource "random_password" "restored"`}
+	if stateOnly != "" {
+		out = append(out, `resource "random_password" "restored_vault"`)
+	}
+	return out
+}
+
+// hclString quotes s as an HCL string literal with no interpolation.
+func hclString(s string) string {
+	q := strings.ReplaceAll(mustJSON(s), "${", "$${")
+	return strings.ReplaceAll(q, "%{", "%%{")
+}
+
+// generatedLacks returns those of want that no unit's generated configuration
+// holds.
+func generatedLacks(res apigen.RunResult, want ...string) []string {
+	var missing []string
+	for _, w := range want {
+		if !generatedHas(res, w) {
+			missing = append(missing, w)
+		}
+	}
+	return missing
+}
+
 // secretLeaks lists every surface holding a planted secret in any form the
-// suite knows (plain, encodings, upper-cased, reversed), or another workspace's
-// state, and how many bytes were checked. An empty secret is not looked for.
+// suite knows (plain, encodings, split into characters, upper-cased,
+// reversed), or another workspace's state, and how many bytes were checked.
+// An empty secret is not looked for.
 func secretLeaks(surfaces map[string]string, planted, stateOnly, otherMarker string) (leaks []string, checked int) {
 	names := make([]string, 0, len(surfaces))
 	for n := range surfaces {
@@ -450,14 +572,10 @@ func (s *Suite) checkNoPlanData(ctx context.Context, t *testing.T, runIDs []stri
 					leaks = append(leaks, fmt.Sprintf("%s: state-only secret %v", k, f))
 				}
 			}
-			// Raw plan data is OpenTofu's JSON plan representation.
-			var probe map[string]json.RawMessage
-			if json.Unmarshal(data, &probe) == nil {
-				for _, field := range []string{"planned_values", "resource_changes", "prior_state", "format_version"} {
-					if _, ok := probe[field]; ok {
-						leaks = append(leaks, k+": raw plan data ("+field+")")
-					}
-				}
+			// Raw plan data is OpenTofu's JSON plan representation, wherever
+			// in the object it sits (RawPlanData).
+			for _, where := range RawPlanData(data) {
+				leaks = append(leaks, k+": raw plan data ("+where+")")
 			}
 		}
 	}

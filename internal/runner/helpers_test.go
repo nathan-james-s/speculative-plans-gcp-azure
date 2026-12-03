@@ -198,6 +198,26 @@ type fakeProc struct {
 	// init that is not a preparation, as OpenTofu would record the backend
 	// there (fixture.recordBackend).
 	initialised func(dir string)
+	// validateOut, when set, is what validate prints, exiting 1.
+	validateOut string
+	// planFor, when set, is what the plan of a unit does, by the base name of
+	// its directory, in place of planEvents and planExit.
+	planFor map[string]fakePlan
+	// staticInitErr, when set, fails the static tier's init with it.
+	staticInitErr string
+}
+
+// fakePlan is what a fake plan prints and how it exits.
+type fakePlan struct {
+	events, stderr string
+	exit           int
+}
+
+// isStatic reports whether c is a command of the static tier (static.go):
+// Terragrunt preparing a unit for it, init with no backend, or validate.
+func isStatic(c Cmd) bool {
+	return strings.HasPrefix(filepath.Base(envValue(c.Env, "TG_TF_PATH")), staticShimName) ||
+		slices.Contains(c.Args, "-backend=false") || sub(c) == "validate"
 }
 
 // isScanner reports whether c is the secret scanner, which is not a tool
@@ -233,7 +253,12 @@ func (f *fakeProc) scans() []Cmd {
 	return out
 }
 
+// sub is the subcommand c runs. Terragrunt preparing a unit for its static
+// check (static.go) asks for `plan` but runs nothing: it is "prepare-static".
 func sub(c Cmd) string {
+	if strings.HasPrefix(filepath.Base(envValue(c.Env, "TG_TF_PATH")), staticShimName) {
+		return "prepare-static"
+	}
 	args := c.Args
 	if i := slices.Index(args, "--"); i >= 0 {
 		args = args[i+1:]
@@ -249,6 +274,9 @@ func (f *fakeProc) Run(ctx context.Context, c Cmd) (ProcResult, error) {
 	f.cmds = append(f.cmds, c)
 	f.mu.Unlock()
 	name := filepath.Base(c.Path) + ":" + sub(c)
+	if isStatic(c) && sub(c) == "init" {
+		name += "-static"
+	}
 	f.tr.add("proc:" + name)
 	if f.before != nil {
 		f.before(ctx, c)
@@ -287,6 +315,17 @@ func (f *fakeProc) Run(ctx context.Context, c Cmd) (ProcResult, error) {
 			}
 		}
 		return ProcResult{Stdout: []byte(`{"remote_state":{}}`)}, nil
+	case sub(c) == "validate":
+		if f.validateOut != "" {
+			return ProcResult{ExitCode: 1, Stdout: []byte(f.validateOut)}, nil
+		}
+		return ProcResult{Stdout: []byte(`{"format_version":"1.0","valid":true,"error_count":0,"warning_count":0,"diagnostics":[]}`)}, nil
+	case sub(c) == "init" && slices.Contains(c.Args, "-backend=false"):
+		// The static tier's init: no backend is recorded.
+		if f.staticInitErr != "" {
+			return ProcResult{ExitCode: 1, Stderr: []byte(f.staticInitErr)}, nil
+		}
+		return ProcResult{}, nil
 	case sub(c) == "init":
 		if shim := envValue(c.Env, "TG_TF_PATH"); strings.HasPrefix(filepath.Base(shim), generateShimName) {
 			// Terragrunt preparing the unit in place: it runs the stand-in
@@ -302,10 +341,25 @@ func (f *fakeProc) Run(ctx context.Context, c Cmd) (ProcResult, error) {
 			f.initialised(c.Dir)
 		}
 		return ProcResult{}, nil
+	case sub(c) == "prepare-static":
+		// Terragrunt preparing the unit for its static check: it runs the
+		// stand-in for OpenTofu in the unit's directory.
+		cmd := exec.CommandContext(ctx, envValue(c.Env, "TG_TF_PATH"), "plan") // #nosec G204 -- the runner's own shim
+		cmd.Dir, cmd.Env = c.Dir, []string{"PATH=/usr/bin:/bin"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return ProcResult{ExitCode: 1, Stderr: out}, nil
+		}
+		return ProcResult{}, nil
 	case sub(c) == "plan":
 		if f.block {
 			<-ctx.Done()
 			return ProcResult{}, ctx.Err()
+		}
+		if b, ok := f.planFor[filepath.Base(c.Dir)]; ok {
+			if c.Stdout != nil {
+				_, _ = io.WriteString(c.Stdout, b.events)
+			}
+			return ProcResult{ExitCode: b.exit, Stderr: []byte(b.stderr)}, nil
 		}
 		ev := f.planEvents
 		if ev == "" {

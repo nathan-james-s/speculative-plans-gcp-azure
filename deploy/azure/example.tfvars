@@ -41,7 +41,8 @@ workspaces = {
     read_scopes = ["00000000-0000-0000-0000-000000000000"]
     developers  = ["entra:00000000-0000-0000-0000-000000000000"]
     # Environment variable => Key Vault secret name. The apply creates each
-    # secret empty; set its value with `az keyvault secret set`.
+    # secret with the placeholder value "unset"; set its value with
+    # `az keyvault secret set` (docs/deploy-azure.md, "After apply").
     third_party_credentials = {
       # MONGODB_ATLAS_PUBLIC_KEY = "atlas-readonly-public"
       # TF_VAR_db_password       = "payments-db-readonly"
@@ -96,5 +97,7 @@ workspaces = {
 # The sample estate (off by default): state storage with access logs, a stand-in
 # apply identity, a workload resource group, and the workspaces payments-dev and
 # network-prod, whose developers are the admins. Set it to true to try the
-# platform; leave it off for a deployment you keep.
+# platform; leave it off for a deployment you keep. With it on, rename or
+# remove the payments-dev workspace above: the plan refuses a workspace of
+# your own with a sample workspace's name.
 deploy_sample_estate = false

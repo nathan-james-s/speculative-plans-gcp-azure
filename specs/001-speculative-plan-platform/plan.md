@@ -1,7 +1,7 @@
 # Implementation Plan: Speculative Plan Platform
 
 **Branch**: `001-speculative-plan-platform` | **Date**: 2026-11-17, brought up to the build on
-2026-11-22 | **Spec**: [spec.md](spec.md)
+2026-11-22 and to the validation records on 2026-11-25 | **Spec**: [spec.md](spec.md)
 
 **Input**: Feature specification from `/specs/001-speculative-plan-platform/spec.md`
 
@@ -45,8 +45,9 @@ sample estate, and test suites in one repository.
 
 **Performance Goals** (SC-002, SC-005): on a warm platform, the run reported accepted within
 10 s of the command and a single-unit sample plan finished in under 4 minutes; with the
-optional warm runner on for a workspace (built on both hosts; measured on GCP, not yet run on
-a real Azure deployment), the runner's first line within 60 s; 200 concurrent runs across
+optional warm runner on for a workspace (built and measured on both hosts: GCP on
+2026-11-22, Azure on 2026-11-23, and the hardened profile of each on 2026-11-24;
+docs/validation.md), the runner's first line within 60 s; 200 concurrent runs across
 workspaces.
 
 **Constraints**: idle cost under 50 USD a month on every host and profile, aiming for zero
@@ -66,14 +67,17 @@ functional requirements (FR-001 to FR-059) across 10 user stories.
 |---|---|---|
 | I. Read-only by construction | Pass | Reader-only roles (no blob write, no object create); `-lock=false -input=false`; no-state units planned on an in-run local backend; conformance tests attack both. |
 | II. Callers never see state or secrets | Pass | Callers hold only an API token; raw output is never streamed; output is built from plan data and redacted in three layers; plan files stay in the run's temp filesystem. |
-| III. Submitted code is untrusted | Pass (v1.1.0) | Source check runs first and fails closed; configuration is evaluated only in the workspace's runner, which enforces the location rule (R5); mirror-only providers; egress allowlist everywhere except the two documented exceptions, both on the minimal profiles (R20, R23; constitution 1.3.0). The hardened profiles' two open paths are a deviation, below. |
-| IV. One workspace, one identity | Pass (v1.2.0) | One identity, job, and dispatch path per workspace; prefix scoping for shared containers; federation only across clouds; API authorizes every request. Runners have no record-store access and read only their own runs' inputs (R28, R29); no platform identity has a key or client secret (R31). Shared third-party credentials are opt-in and documented. |
+| III. Submitted code is untrusted | Pass (v1.1.0) | Source check runs first and fails closed; configuration is evaluated only in the workspace's runner, which enforces the location rule (R5); mirror-only providers; egress allowlist everywhere except the four documented exceptions of Principle III: two on the minimal profiles (Azure: egress not restricted; GCP: every Google API; R20, R23) and two on the hardened profiles (Azure: the Storage and Key Vault service endpoints; GCP: every Google API, and Secret Manager and Firestore without a network control; R19, R23), listed since constitution 1.4.0. |
+| IV. One workspace, one identity | Pass (v1.2.0) | One identity, job, and dispatch path per workspace, and when switched on one warm runner with the same identity (constitution 1.4.0); prefix scoping for shared containers; federation only across clouds; API authorizes every request. Runners have no record-store access and read only their own runs' inputs (R28, R29); no platform identity has a key or client secret (R31). Shared third-party credentials are opt-in and documented. |
 | V. Two hosts, one core | Pass | Cloud services behind five narrow interfaces, each with an Azure and a GCP implementation and a shared contract test. |
 | VI. One apply from a fresh account | Pass | One root per host. Cross-cloud bindings are a second, optional root. Entra Agent ID (`enable_agent_id`) and GCP audience-bound sign-in (`oauth_client_id`) are opt-in switches, off by default, because they need directory roles or one console step (R13, R14). |
 | VII. Guarantees are tests | Pass | Conformance suite maps one-to-one to FR-010–FR-020; thirteen spikes (research.md) precede dependent features. |
 | VIII. Small custom surface | Pass | No gateway product, no resolve job, no custom queue. Custom code: API, runner, CLI/MCP, checker. |
 
-**Post-design re-check**: passes against constitution 1.3.0 (which records the GCP minimal-profile exceptions and the audit scope). Version 1.1.0 revised
+**Post-design re-check**: passes against constitution 1.4.0. Version 1.3.0 recorded the GCP
+minimal-profile exceptions and the audit scope; version 1.4.0 (2026-11-22) added the two
+hardened egress exceptions beside the two minimal ones, the optional warm runner under
+Principle IV, and what the hardened profile adds. Version 1.1.0 revised
 Principle III (runner-side resolution; the Azure minimal egress exception); version 1.2.0
 added to Principle IV that runner identities have no access to the shared records and that
 no platform identity has a key or client secret, which R28 to R32 implement. Those changes,
@@ -121,7 +125,7 @@ caller ──token──▶ Plan API ──dispatch──▶ workspace runner jo
 | Bundles and output | Blob Storage | Cloud Storage |
 | Third-party credentials | Key Vault | Secret Manager |
 | Workspace identity | User-assigned managed identity | Service account |
-| State scope | Blob Data Reader, optional ABAC prefix | Object Viewer on a managed folder |
+| State scope | Blob Data Reader, optional ABAC prefix | Object Viewer on a managed folder per prefix; on the bucket when the prefix is empty |
 | Other-cloud access | Workload identity pool trusting Entra | Federated credential trusting Google |
 | Developer sign-in | Entra app registration | Google identity token; optional OAuth client |
 | Egress, minimal | None (documented exception) | Direct VPC egress: Google APIs on the private path only, by firewall rules |
@@ -149,9 +153,10 @@ specs/001-speculative-plan-platform/
 
 ### Source Code (repository root)
 
-Everything below exists. The CLI's logic is in `internal/cli/`; `cmd/iac/` only wires it to
-the process, so task paths written as `cmd/iac/...` in [tasks.md](tasks.md) are in
-`internal/cli/...`.
+Everything below exists. The CLI's logic is in `internal/cli/`; `cmd/iac/main.go` only wires
+it to the process, so task paths written as `cmd/iac/...` in [tasks.md](tasks.md) are in
+`internal/cli/...`. Likewise the deploy test that tasks call `tests/e2e/deploy_test.go` is
+two files, `tests/e2e/deploy_azure_test.go` and `tests/e2e/deploy_gcp_test.go`.
 
 ```text
 cmd/
@@ -174,7 +179,7 @@ internal/
 ├── redact/                  # masks, exact-value scrubbing, gitleaks wrapper
 ├── summary/                 # structured summary and plan text from plan data
 ├── cloud/
-│   ├── iface/               # the five interfaces and contract tests
+│   ├── iface/               # the five interfaces; contracttest/ holds the shared contract tests
 │   ├── hostreg/             # registry the cloud packages register their host in
 │   ├── azure/
 │   ├── gcp/
@@ -184,19 +189,23 @@ internal/
 deploy/
 ├── azure/                   # root: Azure host
 ├── gcp/                     # root: GCP host
-└── crosscloud/              # cross-cloud state: one root per direction
-    ├── azure-host-gcp-state/
-    └── gcp-host-azure-state/
+├── crosscloud/              # cross-cloud state: one root per direction
+│   ├── azure-host-gcp-state/
+│   └── gcp-host-azure-state/
+└── crosssub/
+    └── azure-state/         # Azure state in another subscription, applied by that subscription's owner
 modules/
 ├── azure-platform/  azure-workspace/
 ├── azure-hardened/  azure-agent-id/
+├── azure-state-read/                      # the read-only grant on azurerm state (role and prefix condition), shared by azure-workspace and deploy/crosssub
 ├── gcp-platform/    gcp-workspace/
 ├── gcp-hardened/                          # the GCP hardened profile's egress proxy
 ├── read-actions/                          # the extra read actions allowlist, shared with the permission check
 └── sample-estate-azure/  sample-estate-gcp/
 images/
 ├── runner/                  # Dockerfile, provider mirror manifest
-└── planapi/
+├── planapi/
+└── go-licenses.sh           # collects the licence texts the images carry
 policies/plan/               # starter plan policy (Rego) and tests
 examples/
 ├── sample-estate/           # local/, azure/, gcp/: Terragrunt and plain units; mixed/: state in both clouds
@@ -205,11 +214,15 @@ examples/
 └── drift-scheduler/         # sample service caller
 tests/
 ├── sourcecheck-corpus/      # allowed/ and denied/ fixtures
-├── conformance/             # attacks on FR-010–FR-020, FR-049, FR-050; permcheck/ (FR-048)
+├── conformance/             # attacks on FR-010–FR-020, FR-049, FR-050; permcheck/ (FR-048) and cmd/permcheck
 ├── consistency/             # files kept in step: default catalog and mirror, credential names, version pins
-└── e2e/                     # local suite, deploy tests per host
+├── e2e/                     # local suite (local, drift, generate, credentials, workspace, nonhuman,
+│                            # warm, policy archive, local MCP), crosscloud_test.go, and one deploy test
+│                            # per host: deploy_azure_test.go, deploy_gcp_test.go
+└── warmprobe/               # a probe of how Container Apps restarts a container that exits (run by hand)
 docs/                        # guides, decisions, security model, validation records, spikes/
-.github/                     # CI, release, permission check, base image check
+.github/                     # workflows (ci, release, permcheck, base-images), scripts/, dependabot, CODEOWNERS
+Makefile                     # build, test, lint, tf-validate, tf-test, images, the suites
 versions.env                 # pinned tool versions
 ```
 
@@ -231,8 +244,8 @@ Each touches its own directories.
 | W4 | CLI and local MCP | `cmd/iac`, `internal/cli`, `internal/mcp` | W0, W1 |
 | W5 | Azure host: cloud implementation and infrastructure | `internal/cloud/azure`, `deploy/azure`, `modules/azure-*` | W0 |
 | W6 | GCP host: cloud implementation and infrastructure | `internal/cloud/gcp`, `deploy/gcp`, `modules/gcp-*` | W0 |
-| W7 | Cross-cloud federation, both directions | `deploy/crosscloud` | W5, W6 |
-| W8 | Sample estate, conformance suite, end-to-end suite | `examples`, `modules/sample-estate-*`, `tests/conformance`, `tests/e2e` | W2, W3, W5 or W6 |
+| W7 | Cross-cloud federation, both directions; Azure state in another subscription (with W5) | `deploy/crosscloud`, `deploy/crosssub` | W5, W6 |
+| W8 | Sample estate, conformance suite, end-to-end suite, consistency tests | `examples`, `modules/sample-estate-*`, `tests/conformance`, `tests/e2e`, `tests/consistency` | W2, W3, W5 or W6 |
 | W9 | Hardened profiles and the Agent ID switch | `modules/*-hardened`, `modules/azure-agent-id` | W5, W6 |
 | W10 | Docs, diagrams, cost tables | `docs`, `README.md` | all |
 
@@ -243,4 +256,4 @@ Spikes 1–13 in research.md run at the start of W2, W5, W6, W7, and W9, on real
 | Violation | Why Needed | Simpler Alternative Rejected Because |
 |-----------|------------|-------------------------------------|
 | Five cloud interfaces with two implementations each | Principle V requires both hosts on one core. | A single host, which the specification's input rules out: either cloud may host the platform. |
-| The hardened profiles leave two egress paths outside the allowlist (Principle III allows exceptions on the minimal profile only): Azure's Storage and Key Vault service endpoints reach any account or vault in the region; GCP runners reach every Google API, and Secret Manager and Firestore have no network control | The service endpoints are what let the Azure storage and vault firewalls admit the runners' subnet; a GCP project without an organization has no control for either path | Private endpoints on Azure (about 22 USD a month for three, on top of the profile's fixed cost); VPC Service Controls on GCP, which need an organization (Principle VI). Accepted as limits (spec.md, Accepted limits 1); the constitution amendment that lists them is T153 |
+| The hardened profiles leave two egress paths outside the allowlist: Azure's Storage and Key Vault service endpoints reach any account or vault in the region; GCP runners reach every Google API, and Secret Manager and Firestore have no network control. This was a deviation while Principle III allowed exceptions on the minimal profile only (constitution 1.3.0); since constitution 1.4.0 both are among its four documented exceptions, so it is no longer one | The service endpoints are what let the Azure storage and vault firewalls admit the runners' subnet; a GCP project without an organization has no control for either path | Private endpoints on Azure (about 22 USD a month for three, on top of the profile's fixed cost); VPC Service Controls on GCP, which need an organization (Principle VI). Accepted as limits (spec.md, Accepted limits 1); the constitution amendment that lists them (T153) was made in version 1.4.0 |

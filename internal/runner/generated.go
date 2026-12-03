@@ -81,6 +81,9 @@ const maxRecord = 64 << 10
 type shimTemps struct {
 	snapDir string
 	allowed []approvedTemp
+	// capture, when set, is the directory where the shim keeps the result of
+	// each `output` command it starts (runNextScript, sensitive.go).
+	capture string
 }
 
 // approvedTemp is a dependency whose temporary output directories the shim may
@@ -161,6 +164,9 @@ func writeGenerateShim(shim, next, unitDir, record, pending string, allowed []st
 	if temps.snapDir != "" {
 		paths = append(paths, temps.snapDir)
 	}
+	if temps.capture != "" {
+		paths = append(paths, temps.capture)
+	}
 	for _, s := range paths {
 		if !filepath.IsAbs(s) || strings.ContainsAny(s, "\n\r\x00") {
 			return fmt.Errorf("path %q can't be used in the shim", s)
@@ -191,13 +197,12 @@ esac`
 		for i, a := range allowed {
 			pats[i] = shellQuote(filepath.Clean(a))
 		}
-		allow = "\n  " + strings.Join(pats, "|") + `) exec ` + shellQuote(next) + ` "$@" ;;`
+		allow = "\n  " + strings.Join(pats, "|") + `) run_next "$@" ;;`
 	}
 	script := `#!/bin/sh
 # Written by the platform runner: Terragrunt runs this in place of OpenTofu
 # while it prepares a unit, so that what it generates is checked before
-# OpenTofu reads any of it. See generated.go.
-case "$1" in
+# OpenTofu reads any of it. See generated.go.` + runNextScript(next, temps.capture) + `case "$1" in
   -version|--version|version) exec ` + shellQuote(next) + ` "$@" ;;
 esac
 d=$(pwd -P)
@@ -249,7 +254,7 @@ case "$d" in
             done
             if [ -n "$plain" ] && temp_file "$d"; then
               for a in ` + strings.Join(files, " ") + `; do
-                if cmp -s "$f" "$a"; then exec ` + shellQuote(next) + ` "$@"; fi
+                if cmp -s "$f" "$a"; then run_next "$@"; fi
               done
             fi ;;
         esac ;;
@@ -277,8 +282,11 @@ const runGuardName = "tofu-guard"
 //     runner's verified copy, before the command and, for init, after it too.
 //   - In a temporary output directory, as tempAllowScript allows.
 //   - Anywhere else it starts nothing and fails.
-func writeRunGuard(guard, next, unitDir string, verified map[string]string, temps []approvedTemp) error {
+func writeRunGuard(guard, next, unitDir string, verified map[string]string, temps []approvedTemp, capture string) error {
 	paths := []string{guard, next, unitDir}
+	if capture != "" {
+		paths = append(paths, capture)
+	}
 	dirs := sortedKeys(verified)
 	for _, d := range dirs {
 		paths = append(paths, d, verified[d])
@@ -303,8 +311,7 @@ func writeRunGuard(guard, next, unitDir string, verified map[string]string, temp
 	script := `#!/bin/sh
 # Written by the platform runner: Terragrunt runs this in place of OpenTofu for
 # a unit that reads dependency outputs from state, so that OpenTofu reads them
-# only from the backends the runner verified. See backend.go.
-case "$1" in
+# only from the backends the runner verified. See backend.go.` + runNextScript(next, capture) + `case "$1" in
   -version|--version|version) exec ` + n + ` "$@" ;;
 esac
 d=$(pwd -P)
@@ -331,7 +338,7 @@ if [ -n "$want" ]; then
       exit $rc ;;
     -*) echo "OpenTofu is not started in $d with $1." >&2; exit 1 ;;
   esac
-  exec ` + n + ` "$@"
+  run_next "$@"
 fi` + tempAllowScript(next, temps) + `
 echo "OpenTofu is not started in $d: the runner has not verified it." >&2
 exit 1
@@ -391,9 +398,12 @@ func (p *pipeline) checkGenerated(ctx context.Context, u *unitRun) (unitResult, 
 		return p.generatedUnlocatable(u, err)
 	}
 	if len(findings) > 0 {
-		return unitResult{exitCode: model.ExitError, denied: findingsDenial(fmt.Sprintf(
-			"The source check denied the code prepared for unit %q, including the files Terragrunt generated (%d finding(s)); nothing of it was initialised or planned:",
-			u.unit.Dir, len(findings)), findings)}, true
+		// The same unit, prepared without credentials or dependency outputs,
+		// passed its static check (static.go): what differs comes from them,
+		// and a finding can quote it.
+		return unitResult{exitCode: model.ExitError, denied: withheldFindings(fmt.Sprintf(
+			"The source check denied the code Terragrunt prepared for unit %q with the workspace's credentials and its dependencies' outputs in reach; nothing of it was initialised or planned. "+
+				"The same unit prepared without them passed, so look for generated code that changes when a credential (get_env) or a dependency's output is set.", u.unit.Dir))}, true
 	}
 	if s := p.checkDependencyDownloads(); s != nil {
 		return unitResult{exitCode: model.ExitError, denied: s}, true
@@ -402,6 +412,11 @@ func (p *pipeline) checkGenerated(ctx context.Context, u *unitRun) (unitResult, 
 	// approved locations, and stay there for the unit's own commands
 	// (backend.go).
 	if s := p.verifyDependencyDirs(physRoot); s != nil {
+		return unitResult{exitCode: model.ExitError, denied: s}, true
+	}
+	// A variable that receives a sensitive output of a dependency must be
+	// declared sensitive (sensitive.go).
+	if s := p.checkSensitiveInputs(u, physRoot, dirs); s != nil {
 		return unitResult{exitCode: model.ExitError, denied: s}, true
 	}
 	if u.realOutputs {
@@ -414,7 +429,7 @@ func (p *pipeline) checkGenerated(ctx context.Context, u *unitRun) (unitResult, 
 		for _, d := range sortedKeys(p.allowedTemps) {
 			temps = append(temps, approvedTemp{dep: d, files: p.allowedTemps[d]})
 		}
-		if err := writeRunGuard(guard, next, physUnit, p.verified, temps); err != nil {
+		if err := writeRunGuard(guard, next, physUnit, p.verified, temps, captureDir(p.cfg.WorkDir, u.index)); err != nil {
 			p.log.Error("writing the guard", "error", err)
 			return unitResult{exitCode: model.ExitError, errText: "The runner could not prepare the unit."}, true
 		}
@@ -475,6 +490,10 @@ func (p *pipeline) prepareUnit(ctx context.Context, u *unitRun, physRoot, physUn
 		return nil, r, done
 	}
 	snaps := filepath.Join(genDir, fmt.Sprintf("unit-%04d.snap", u.index))
+	capture, err := p.prepareCaptureDir(u)
+	if err != nil {
+		return unprepared(err)
+	}
 	for round := 0; round <= len(p.targets); round++ {
 		for _, f := range []string{record, pending} {
 			if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -498,7 +517,7 @@ func (p *pipeline) prepareUnit(ctx context.Context, u *unitRun, physRoot, physUn
 			allowed = append(allowed, d)
 		}
 		sort.Strings(allowed)
-		temps := shimTemps{snapDir: snaps}
+		temps := shimTemps{snapDir: snaps, capture: capture}
 		for _, d := range sortedKeys(p.allowedTemps) {
 			temps.allowed = append(temps.allowed, approvedTemp{dep: d, files: p.allowedTemps[d]})
 		}
@@ -585,8 +604,8 @@ func (p *pipeline) allowDependencyDirs(physRoot string, dirs []string, snaps str
 				return denied(apierr.CheckSourcePolicy, fmt.Sprintf("The code prepared for dependency %q could not be checked, so the run is denied.", t))
 			}
 			if len(found) > 0 {
-				return findingsDenial(fmt.Sprintf("The source check denied the code Terragrunt prepared to read the outputs of %s, including the files it generated (%d finding(s)); OpenTofu was not started there and nothing was planned:",
-					quoteList([]string{t}), len(found)), found)
+				return withheldFindings(fmt.Sprintf("The source check denied the code Terragrunt prepared, with the workspace's credentials in reach, to read the outputs of %s; OpenTofu was not started there and nothing was planned.",
+					quoteList([]string{t})))
 			}
 			// The rules check the backend's arguments; which state it names
 			// must be the dependency's approved location (backend.go).
@@ -635,8 +654,8 @@ func (p *pipeline) allowDependencyDirs(physRoot string, dirs []string, snaps str
 		}
 	}
 	if len(findings) > 0 {
-		return findingsDenial(fmt.Sprintf("The source check denied the code Terragrunt prepared to read the outputs of %s, including the files it generated (%d finding(s)); OpenTofu was not started there and nothing was planned:",
-			quoteList(who), len(findings)), findings)
+		return withheldFindings(fmt.Sprintf("The source check denied the code Terragrunt prepared, with the workspace's credentials in reach, to read the outputs of %s; OpenTofu was not started there and nothing was planned.",
+			quoteList(who)))
 	}
 	if p.allowed == nil {
 		p.allowed = map[string]bool{}
@@ -1018,6 +1037,15 @@ func formatFinding(loc string, f apierr.Finding) string {
 		loc = fmt.Sprintf("%s:%d", loc, f.Line)
 	}
 	return fmt.Sprintf("%s: %s: %s", loc, f.Rule, f.Message)
+}
+
+// withheldFindings denies the run with source_policy for findings in code
+// Terragrunt prepared with credentials or dependency outputs in reach. The
+// findings, and their number, are not shown: generated code can hold a value
+// read from either, and a finding can quote it, or be there because of it
+// (failure.go).
+func withheldFindings(msg string) *stop {
+	return denied(apierr.CheckSourcePolicy, msg+" The findings are withheld because they can quote secret values; a platform admin can run the same check with the workspace's access.")
 }
 
 // findingsDenial denies the run with source_policy, listing findings under

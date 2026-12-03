@@ -112,7 +112,7 @@ locals {
   secret_ids = toset(flatten([for w in local.workspaces : values(w.third_party_credentials)]))
 
   # Assignments as model.Assignment, in the form internal/auth and internal/authz
-  # expect (T097): GitHub repositories become github:<owner id>/<repository id>
+  # expect: GitHub repositories become github:<owner id>/<repository id>
   # cloud agents; service callers carry their quota, which the Plan API requires
   # (internal/authz/quota.go). Service callers are Google identities: this host
   # trusts no Entra issuer, so validation.tf refuses entra: principals.

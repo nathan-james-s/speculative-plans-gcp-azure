@@ -3,15 +3,18 @@
 #
 # Every permission a plan identity holds is granted in this file (contract
 # deploy-variables.md, "Guarantees of the roots"). It holds:
-#   - roles/storage.objectViewer on its own state locations (a managed folder per
-#     prefix, or the bucket when the prefix is empty);
+#   - roles/storage.objectViewer on its own state locations: on a managed folder
+#     per prefix, or on the whole bucket when the location's prefix is empty;
 #   - a custom plan-reader role, with an explicit list of control-plane read
 #     permissions, in each read scope (never roles/viewer:
 #     docs/spikes/gcp-readonly-plan.md);
 #   - a custom role with storage.objects.get only (read by name, no listing) on
 #     the managed folder ws/<workspace>/ of the platform bucket, and
-#     roles/storage.objectCreator on that bucket only for object names
-#     ws/<workspace>/runs/<run>/out/<index>;
+#     roles/storage.objectCreator on that bucket (a bucket grant, not a folder
+#     grant) with a condition that admits only object names
+#     ws/<workspace>/runs/<run>/out/..., where <run> is one path segment: any
+#     run of its own workspace, not only the run it is executing
+#     (docs/decisions.md);
 #   - with a plan policy archive, the same storage.objects.get-only role on the
 #     platform bucket for exactly the archive's object name;
 #   - roles/secretmanager.secretAccessor on each of its own secrets;
@@ -192,7 +195,26 @@ resource "google_storage_managed_folder_iam_member" "runner_read" {
 }
 
 # Create, never replace or delete (replacing needs storage.objects.delete), and
-# only output chunk names: the runner can't plant a request or bundle for a run.
+# only output names: the runner can't plant a request or bundle for a run. The
+# grant is on the bucket, with a condition, because one role on the workspace's
+# managed folder could not tell out/ from the run's inputs.
+#
+# The condition admits exactly the names
+#   ws/<workspace>/runs/<run>/out/<anything>
+# where <run> is one non-empty path segment. IAM conditions have no regex
+# match; resource.name supports startsWith, endsWith and extract, and
+# extract("<prefix>{x}<suffix>") returns the text between the first <prefix>
+# and the first <suffix> after it, or "" when either is missing
+# (https://cloud.google.com/iam/docs/conditions-attribute-reference). So:
+#   - startsWith anchors the bucket, the workspace and runs/ at the start;
+#   - extract("...runs/{run}/out/") != "" requires a "/out/" somewhere after a
+#     non-empty start;
+#   - extract("...runs/{run}/out/") == extract("...runs/{run}/") requires that
+#     "/out/" to come straight after the first segment. Without it, the text
+#     before "/out/" could span segments, and a name such as
+#     ws/<workspace>/runs/<run>/x/out/y would be admitted.
+# What the condition cannot say is which run: a runner may create output names
+# under any run of its own workspace (docs/decisions.md).
 resource "google_storage_bucket_iam_member" "runner_create_output" {
   bucket = local.p.bucket
   role   = "roles/storage.objectCreator"
@@ -200,9 +222,7 @@ resource "google_storage_bucket_iam_member" "runner_create_output" {
   condition {
     title       = "${local.ws}-output-chunks-only"
     description = "Create output chunks of this workspace's runs only."
-    # IAM conditions have no regex match; startsWith anchors the workspace and
-    # extract requires an out/ segment after a run ID.
-    expression = "resource.name.startsWith(\"${local.runs_object}\") && resource.name.extract(\"${local.runs_object}{run}/out/\") != \"\""
+    expression  = "resource.name.startsWith(\"${local.runs_object}\") && resource.name.extract(\"${local.runs_object}{run}/out/\") != \"\" && resource.name.extract(\"${local.runs_object}{run}/out/\") == resource.name.extract(\"${local.runs_object}{run}/\")"
   }
 }
 

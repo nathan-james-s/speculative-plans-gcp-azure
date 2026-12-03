@@ -1,4 +1,4 @@
-# Mocked tests of state scoping for shared buckets (T076, spec US5 scenario 3):
+# Mocked tests of state scoping for shared buckets (spec US5 scenario 3):
 # a workspace whose state is a prefix of a bucket other workspaces also use gets
 # read access to a managed folder for that prefix and nothing on the bucket; a
 # whole-bucket location gets the bucket; state buckets must use uniform

@@ -9,6 +9,14 @@ and when, and each resource that drifted.
 It stores no secret. It gets a short-lived token from the workload identity of the cloud it
 runs in, and a new one every few minutes.
 
+This example is for someone who already has a deployment
+([docs/deploy-azure.md](../../docs/deploy-azure.md) or
+[docs/deploy-gcp.md](../../docs/deploy-gcp.md)) with a workspace. A **service caller** is a
+non-human identity that the deployment's `service_callers` variable lets call the Plan API,
+under a quota; **drift** is a difference between live infrastructure and the code. The
+caller types and the recorded commit are explained in
+[docs/operations.md](../../docs/operations.md#callers).
+
 ## How it fits
 
 A drift check runs on code, and on a commit of the default branch. Someone with a checkout
@@ -54,6 +62,7 @@ plan and check drift, never `generate`.
 ## Run it
 
 ```bash
+# in the root of this repository
 go build -o drift-scheduler ./examples/drift-scheduler
 
 # Azure: a managed identity of a Container Apps job, App Service, or VM.
@@ -68,7 +77,7 @@ SPECPLAN_API_URL=https://<api host> SPECPLAN_TOKEN_SOURCE=gcp \
 
 | Flag | Environment | Meaning |
 |---|---|---|
-| `-api` | `SPECPLAN_API_URL` | The Plan API's URL (`api_url` output). Must be `https`. |
+| `-api` | `SPECPLAN_API_URL` | The Plan API's URL (`api_url` output). Must be `https`; `http` is accepted only for a loopback address, for local tests. |
 | `-workspace` | `SPECPLAN_WORKSPACE` | The workspace to check. |
 | `-scope` | `SPECPLAN_SCOPE` | Repository-relative directory of the unit to check. |
 | `-revision` | | A recorded commit, whole or abbreviated. Default: the latest recorded. |
@@ -90,13 +99,23 @@ reads this program's output.
 `tests/e2e/nonhuman_test.go` builds this program and runs it as a service caller against the
 local development API, with a token from a stand-in Entra issuer (`-token-source env`): it is
 told to upload first while nothing is recorded, then reports the recorded commit and its
-uploader, finds a drift, and is refused past its hourly quota. The `azure` and `gcp` token
-sources have not run on a real deployment.
+uploader, finds a drift, and is refused past its hourly quota.
+
+On 2026-11-26 both cloud token sources ran against real deployments: `azure` on a VM with a
+user-assigned managed identity, and `gcp` in a Cloud Run job with its own service account,
+each declared in `service_callers` with `drift` and an hourly quota of 2 for the test. On each
+host the first two checks of the workspace's latest recorded commit, with no checkout,
+exited 0 and named the commit and its uploader; the third within the hour was refused with
+check `quota` (exit 3), and an interactive plan started straight after ran as usual. The
+audit recorded the caller as `service`. The `max_concurrent` cap was not reached in that
+test.
 
 ## Locally
 
 Against the development API (`make dev-sample`, which accepts development tokens), after
-recording a commit with `iac drift` from a clone of the sample:
+recording a commit with `iac drift` from a clone of the sample (the
+[README's local walk-through](../../README.md#try-it-locally-in-five-minutes) sets both up;
+run `iac drift` there in `live/network`):
 
 ```bash
 SPECPLAN_TOKEN=entra:dev-alice ./drift-scheduler -api http://127.0.0.1:8080 \

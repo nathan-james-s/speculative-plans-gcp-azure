@@ -34,8 +34,54 @@ var Algorithms = []string{oidc.RS256, oidc.RS384, oidc.RS512, oidc.PS256, oidc.P
 const MaxTokenBytes = 16 << 10
 
 // ErrInvalidToken is returned for every token that fails validation. The wrapped
-// message is for logs only and never contains the token.
+// message never contains the token, but it may quote values from it (the
+// validation library names the expiry it read, for one), and nothing in a
+// refused token is verified. Log Reason(err), not the message.
 var ErrInvalidToken = errors.New("invalid token")
+
+// Reasons a token is refused, as Reason reports them. Each is a fixed word: no
+// part of it comes from the token.
+const (
+	ReasonMissingOrOversized = "missing_or_oversized"
+	ReasonMalformed          = "malformed_or_disallowed_algorithm"
+	ReasonUnreadableClaims   = "unreadable_claims"
+	ReasonUntrustedIssuer    = "untrusted_issuer"
+	ReasonIssuerUnavailable  = "issuer_unavailable"
+	ReasonExpired            = "expired"
+	// ReasonVerification covers what the validation library checks and does not
+	// tell apart for us: the signature, the key, the issuer, and not-before.
+	ReasonVerification    = "signature_or_validity"
+	ReasonAudience        = "audience_not_accepted"
+	ReasonPrincipalClaims = "principal_claims"
+	ReasonGcloudSignInOff = "gcloud_sign_in_off"
+	// ReasonUnclassified is Reason's answer for an error Verify did not return.
+	ReasonUnclassified = "invalid_token"
+)
+
+// refusal is a Verify failure with its classified reason.
+type refusal struct {
+	reason string
+	err    error
+}
+
+func (r *refusal) Error() string { return r.err.Error() }
+func (r *refusal) Unwrap() error { return r.err }
+
+// refuse builds a Verify failure: it wraps ErrInvalidToken (and anything
+// wrapped with %w in the message) and carries reason for Reason.
+func refuse(reason, format string, args ...any) error {
+	return &refusal{reason: reason, err: fmt.Errorf("%w: "+format, append([]any{ErrInvalidToken}, args...)...)}
+}
+
+// Reason classifies a Verify failure as one of the Reason constants, for logs.
+// Unlike err.Error(), it never carries anything read from the refused token.
+func Reason(err error) string {
+	var r *refusal
+	if errors.As(err, &r) {
+		return r.reason
+	}
+	return ReasonUnclassified
+}
 
 // Identity is an authenticated caller.
 type Identity struct {
@@ -141,44 +187,49 @@ func New(issuers []model.TrustedIssuer, opts Options) (*Verifier, error) {
 // failure wraps ErrInvalidToken.
 func (v *Verifier) Verify(ctx context.Context, raw string) (Identity, error) {
 	if raw == "" || len(raw) > MaxTokenBytes {
-		return Identity{}, fmt.Errorf("%w: missing or oversized", ErrInvalidToken)
+		return Identity{}, refuse(ReasonMissingOrOversized, "missing or oversized")
 	}
 	// The issuer is read before the signature is checked only to choose which key
 	// set to check it against. Nothing else is trusted until Verify succeeds.
 	tok, err := jwt.ParseSigned(raw, toJose(Algorithms))
 	if err != nil {
-		return Identity{}, fmt.Errorf("%w: malformed or disallowed algorithm", ErrInvalidToken)
+		return Identity{}, refuse(ReasonMalformed, "malformed or disallowed algorithm")
 	}
 	var unverified jwt.Claims
 	if err := tok.UnsafeClaimsWithoutVerification(&unverified); err != nil {
-		return Identity{}, fmt.Errorf("%w: unreadable claims", ErrInvalidToken)
+		return Identity{}, refuse(ReasonUnreadableClaims, "unreadable claims")
 	}
 	iss, ok := v.issuers[unverified.Issuer]
 	if !ok {
-		return Identity{}, fmt.Errorf("%w: untrusted issuer", ErrInvalidToken)
+		return Identity{}, refuse(ReasonUntrustedIssuer, "untrusted issuer")
 	}
 	verifier, err := iss.get(ctx, v.opts)
 	if err != nil {
-		return Identity{}, fmt.Errorf("%w: issuer unavailable: %w", ErrInvalidToken, err)
+		return Identity{}, refuse(ReasonIssuerUnavailable, "issuer unavailable: %w", err)
 	}
 	idt, err := verifier.Verify(ctx, raw)
 	if err != nil {
-		return Identity{}, fmt.Errorf("%w: %w", ErrInvalidToken, err)
+		reason := ReasonVerification
+		var expired *oidc.TokenExpiredError
+		if errors.As(err, &expired) {
+			reason = ReasonExpired
+		}
+		return Identity{}, refuse(reason, "%w", err)
 	}
 	if !slices.ContainsFunc(idt.Audience, func(a string) bool { return slices.Contains(iss.cfg.Audiences, a) }) {
-		return Identity{}, fmt.Errorf("%w: audience not accepted", ErrInvalidToken)
+		return Identity{}, refuse(ReasonAudience, "audience not accepted")
 	}
 	var claims map[string]any
 	if err := idt.Claims(&claims); err != nil {
-		return Identity{}, fmt.Errorf("%w: unreadable claims", ErrInvalidToken)
+		return Identity{}, refuse(ReasonUnreadableClaims, "unreadable claims")
 	}
 	id, err := mapPrincipal(iss.cfg.Kind, claims)
 	if err != nil {
-		return Identity{}, fmt.Errorf("%w: %w", ErrInvalidToken, err)
+		return Identity{}, refuse(ReasonPrincipalClaims, "%w", err)
 	}
 	if v.opts.RefuseGcloudSignIn && iss.cfg.Kind == model.IssuerGoogle &&
 		(slices.Contains(idt.Audience, GcloudClientID) || strings.EqualFold(id.ClientID, GcloudClientID)) {
-		return Identity{}, fmt.Errorf("%w: gcloud sign-in is turned off on this deployment", ErrInvalidToken)
+		return Identity{}, refuse(ReasonGcloudSignInOff, "gcloud sign-in is turned off on this deployment")
 	}
 	id.Kind, id.Issuer, id.Subject = iss.cfg.Kind, idt.Issuer, idt.Subject
 	// A token that fixes its caller type (a cloud agent) is never a developer's

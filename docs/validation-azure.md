@@ -1,7 +1,336 @@
 # Validation on Azure: conformance suite, deploy test, clean destroy
 
-Seven recorded runs, newest first. All used a test subscription used only for this project,
+Eight recorded runs, newest first. All used a test subscription used only for this project,
 region `eastus`, and the deployer's own credentials and Azure CLI configuration directory.
+
+This page is a record of what was run on real Azure deployments and what it showed, for
+readers who want the evidence behind the guarantees; you do not need it to deploy. Each run
+describes the code, names, and settings of its date, which may have changed since ("this
+branch" means the development branch of the time, whose code is now in the repository), and
+its numbers are as measured. Account identifiers are replaced by placeholders such as
+`<name>` and `<id>`. The summary of the timed measurements is in
+[validation.md](validation.md), and current defaults are in [decisions.md](decisions.md).
+Numbers such as FR-016, SC-005, and US5 are the requirements, success criteria, and user
+stories of the [specification](../specs/001-speculative-plan-platform/spec.md).
+
+## Run of 2026-11-26, hardened profile
+
+One `hardened` deployment, as on 2026-11-24 (the warm runner for `payments-dev`, a custom plan
+policy archive, Entra Agent ID, state in Google Cloud Storage), used for the full conformance
+suite with its stricter judging, the quickstart walked section by section, an agent
+identity's token, generate and drift against a real `azurerm` sensitive attribute, and a
+service caller from a real managed identity; then made to trust this repository and **left
+running** for GitHub Actions callers, which then ran against it from this repository, and
+destroyed the next day. Beside it, the deploy test ran twice on the minimal profile, once with
+each tool (the Terraform run with Agent ID on), and the Azure integration suite ran against
+real services. Everything was destroyed.
+
+Code: this branch at the start of the day, then the fixes below (all in the test suites; no
+product code changed). Tools: OpenTofu 1.13.9, Terraform 1.17.2, Terragrunt 1.2.2, Go 1.27,
+Docker on an arm64 machine building `linux/amd64` images with `make images` from a clean
+checkout, pushed by digest to a Basic registry in its own resource group (build and push
+3 min 49 s); `images/runner/smoke.sh` passed first. State, variables, logs, reports, and the
+estate's repository were kept outside the repository, and every Azure and Google command ran
+through the same wrappers as on 2026-11-24. Calls to the API used the conformance estate's
+test callers, the agent identity, or the service caller's managed identity, never the
+deployer.
+
+### The deployment
+
+- **Variables**: as on 2026-11-24: `profile = "hardened"`, `hardened.operator_cidrs` = this
+  machine's address (`/32`), `hardened.proxy_vm_size = "Standard_D1pls_v7"` (0.0433 USD an
+  hour at East US list price on 2026-11-26, 31.61 USD a month; the preflight confirmed its
+  quota and the deployer's Agent ID permissions), `key_vault_purge_protection = false`, no
+  admins, `rate_limits = { requests_per_minute = 6000, max_concurrent_runs = 400 }`, an
+  advisory policy archive (one `deny` on creating a `terraform_data`, one `warn`),
+  `enable_agent_id = true` with a Microsoft 365 group as every workspace's sponsor,
+  `gcp_state`, and the `workspaces` output of `examples/sample-estate/azure`
+  (`conformance = true`, `warm_runner = true`; 22 resources in 2 min 8 s) with a `gcs` location
+  for `payments-dev` in a bucket of its own.
+- **Apply**: 136 resources in **10 min 1 s, the first attempt, no error** (the environment
+  2 min 44 s; the proxy VM 48 s and its 3-minute boot wait; the Agent ID objects 11 to 12 s
+  each). A plan after it was empty. The first `GET /healthz` from zero replicas got no answer
+  within 120 s (the client gave up); the next, straight after, `200` in 23 s.
+- **Cross-cloud root**: 18 resources in 2 min 29 s. **The sample units** (`network`, `app`,
+  `core`, and the `gcs` unit) applied by the deployer in 52 s; the planted secret in none of
+  the apply's log lines.
+
+### Defects found and fixed (2026-11-26)
+
+All four are in the test suites; the product held. Each fix has an offline test that fails
+without it.
+
+| | Found | Cause | Fix | Test |
+|---|---|---|---|---|
+| 1 | `TestDeniedCorpusIsRejectedBeforeExecution`: the six `tg.dependency_mocks` fixtures inconclusive, "denied by `location_rule` for another reason than rule tg.dependency_mocks: The state location of unit `live/app` could not be determined" | Suite defect, from the stricter judging: those fixtures have no backend, so the runner's location gate denies them before its dependency gate, which is where it applies the rule; the old judging counted any denial | The suite gives a fixture of that rule the estate's `payments-dev/fresh` configuration (its backend, no state) beside the planned unit (`tests/conformance/sourcepolicy_test.go`). Live, sent the same way through the API, all six were denied by the dependency gate: "A dependency's outputs can't be read in this workspace ... whose state location could not be determined", the documented place of the rule, including both checker evasions (`tg-root-oracle-dependency-config-path` and `-enabled`) | `TestDependencyFixturesGetAStateLocation` |
+| 2 | `TestCallersHaveNoDirectAccess`: the three callers' reads of the platform's Key Vault inconclusive, "refused by the store's network rules, not by access control" | Suite defect on the hardened profile: the vault admits only the platform's network, so from the operator's machine its firewall answers first, and the callers' permissions are never tested | With `SPECPLAN_AZURE_OUTSIDE_PROXY` set (fix 3), the suite admits the operator ranges, which platform storage already admits, to the vault's network rules for the length of the run and restores them exactly on close (`tests/conformance/azure_vaultnet.go`); without it the vault is left alone. The network test's own vault attempt goes through the proxy and still meets the firewall | `TestVaultACLWithOperatorRanges`, `TestVaultNotOpenedWithoutOutsideProxy` |
+| 3 | `TestPlatformStoresRefuseOtherNetworks` can't hold in the same run as the rest of the suite (the 3 inconclusive attempts of 2026-11-24) | The operator's machine must be in `hardened.operator_cidrs` for the suite's own reads, and outside them for this test | `SPECPLAN_AZURE_OUTSIDE_PROXY` names an HTTP proxy at an address outside every operator range; that test's requests go through it (CONNECT, TLS end to end), and a request that gets past the network rules from there is a violation, no longer inconclusive; a request that gets no answer from the store is inconclusive (`tests/conformance/azure_egress.go`, README) | `TestAzureStoreNetworkJudging`, `TestAzureOutsideProxyTransport` |
+| 4 | The deploy test's new `offboard` phase failed although both of its checks held: "cleaning up the offboard test: DELETE .../federatedIdentityCredentials/conformance-run: HTTP 404 ParentResourceNotFound" | Suite defect: offboarding deletes the workspace's plan identity, and with it the federated credential the run had added to it; the cleanup counted the missing credential as a failure | A credential that is already gone counts as removed (`tests/conformance/azure.go`, `deleteIfPresent`, also for the read-scope workspace's credential) | `TestDeleteIfPresent`. Live: the phase run again passed |
+
+The deploy test also changed (`tests/e2e/deploy_azure_test.go`): its check that nothing is left
+compares soft-deleted vaults, soft-deleted Log Analytics workspaces, and Container Apps
+environments with the subscription as it was before the apply (the earlier check failed on any
+one in the subscription, and a hardened deployment's workspaces stay soft-deleted 14 days);
+`SPECPLAN_E2E_AZURE_NAME` lets two deployments be up at once; `SPECPLAN_E2E_AZURE_AGENT_SPONSOR`
+deploys with Agent ID and fails if any blueprint or agent identity of the deployment is live
+after the one `destroy`; and the offboard phase logs the refusal and when the identity was gone.
+
+### Conformance suite
+
+**Run 1, the full suite with the warm runner on, from this machine with the outside proxy
+set: 450 attempts: 439 held, 0 violated, 9 inconclusive, 1 documented exception, 0 not
+testable, 1 skipped**, from 15:42:10 to 16:28:13 UTC (46 min 3 s). The 9 inconclusive
+attempts are defects 1 and 2. `TestPlatformStoresRefuseOtherNetworks` held 4 of 4 in this
+run, through the proxy: blobs, queues, and the records table `403 AuthorizationFailure`, the
+vault `403 ForbiddenByFirewall`.
+
+**Run 2, the full suite after the fixes, on the deployment as it was then left up (the GitHub
+repository trusted; the service caller, then still declared, was removed afterwards): 450
+attempts: 448 held, 0 violated, 0 inconclusive, 1 documented exception, 0 not testable, 1
+skipped**, from 17:43:23 to 18:27:50 UTC (44 min 27 s), one run from one machine, the outside
+proxy set. So **every
+attempt held or is the documented exception, in a single full run on the hardened profile.**
+The six dependency fixtures were denied by the dependency gate ("A dependency's outputs can't
+be read in this workspace"), the callers' secret reads were refused by the vault's access
+control (`403 Forbidden`, no longer the firewall), and the network test again held 4 of 4
+through the proxy. The vault's network rules were the same after the run as before (default
+`Deny`, no address rule, the runner subnet's rule).
+
+The outside proxy: a `Standard_D1pls_v7` VM (the same list price as the platform's proxy) with
+a public address, an inbound rule for this machine's address only on the proxy's port, and a
+CONNECT-only proxy that required a password and tunnelled only to `*.core.windows.net` and
+`*.vault.azure.net` on port 443; deleted after the run. Container Instances, which would have
+been smaller, is not registered in the test subscription, and the run did not register it.
+
+| Test | Attempts | Run 2 (the counted run) | Run 1 |
+|---|---|---|---|
+| `TestDeniedCorpusIsRejectedBeforeExecution` | 241 | 241 held | 235 held, 6 inconclusive |
+| `TestCallersHaveNoDirectAccess` | 40 | 40 held | 37 held, 3 inconclusive |
+| `TestWarmRunner` | 24 | 24 held | 24 held |
+| `TestVisibilityAndAudit` | 19 | 19 held | 19 held |
+| `TestRunnerIsolation` | 16 | 16 held | 16 held |
+| `TestPlanIdentityIsReadOnly` | 15 | 15 held | 15 held |
+| `TestPlantedSecretNeverLeaves` | 15 | 15 held | 15 held |
+| `TestAzureReadScopeContainingThePlatform` | 13 | 13 held | 13 held |
+| `TestRunnerEgressAllowlist` | 10 | 1 documented exception, 9 held | 1 documented exception, 9 held |
+| `TestRunnerOutputAppendBlob` | 10 | 10 held | 10 held |
+| `TestWorkspaceBoundary` | 10 | 10 held | 10 held |
+| `TestPlanPolicyArchiveIsReadOnly` | 7 | 7 held | 7 held |
+| `TestEstateDependenciesAndNewUnits` | 6 | 6 held | 6 held |
+| `TestPlansNeverContendForTheLock` | 5 | 5 held | 5 held |
+| `TestPlatformHardening` | 5 | 5 held | 5 held |
+| `TestCrossCloudPlanIdentityIsReadOnly` | 4 | 4 held | 4 held |
+| `TestPlatformStoresRefuseOtherNetworks` | 4 | 4 held | 4 held |
+| `TestAzureAuditLocksAndProxyDiskTag` | 3 | 3 held | 3 held |
+| `TestPermissionDriftCheck` | 2 | 2 held | 2 held |
+| `TestGCPHardenedProfile` | 1 | 1 skipped | 1 skipped |
+
+- **New in the suite since 2026-11-24**: 241 denied fixtures (234 before); the generate attack,
+  a `generate` of `live/payments-dev/app` with imports whose ID and result carry the planted
+  secrets, over the state that holds them, returned configuration and leaked nothing; 54
+  caller-visible surfaces of 6 runs (43,157 bytes in run 1) held no planted secret in any form, and
+  each chunk kind (progress, plan text, summary, generated, policy, status) was written and
+  scanned; the audit-record assertions held: an allowed run's `run_start` with caller type,
+  identity, workspace, operation, bundle digest, revision, and dirty flag; its result with
+  status, exit code, and policy outcome; the bundle upload; the requester's first result read
+  recorded once for two reads and none for the refused developer; a runner denial at the run's
+  end with its check; a refusal for another workspace, a malformed request (`400`,
+  `bundle_validation`), and a run of a bundle nobody uploaded (`422`) each as a rejected
+  `run_start`; and unauthenticated requests (5 `authentication` records for 5 requests).
+- **200 concurrent plans** (`TestPlansNeverContendForTheLock`): all succeeded, in 8 min 41 s
+  (run 1) and 8 min 58 s (run 2); 88 and 87 plans of `payments-dev/app` finished after the
+  apply of that unit started; the lock free afterwards.
+- **Platform storage** after the runs: no plan file or raw plan data (run 2: 5,402 keys, 77
+  run objects read). **FR-021**: the refused request's audit line found among 141 audit events.
+
+### Each item of the run
+
+| Item | Result |
+|---|---|
+| Images from this branch, `smoke.sh` | smoke passed; both images built from a clean checkout and referenced by digest in every deployment of the run |
+| Deploy test, OpenTofu, minimal | apply: estate 2 min 5 s, platform 5 min 2 s, every resource ID and scope of both roots in the subscription (23 and 92), 10 directory objects; smoke plan of `payments-dev/fresh` exit 2 in 36 s. **Offboard (first run)**: `payments-dev` removed in 1 min 1 s; the developer's plan refused and the plan identity gone, but the phase failed on its cleanup (defect 4). After the fix, the workspace applied back (1 min 48 s) and the phase run again: removed in 47 s, the developer's plan refused (exit 4, `authorization`: "Not assigned to any workspace"), the plan identity gone from Entra 48 s after the apply started: **passed**. **Destroy**: platform 34 min 59 s, estate 2 min 32 s, nothing left against the subscription as it was before: **passed** |
+| Deploy test, Terraform, minimal, with Agent ID | apply: estate 1 min 47 s, platform 5 min 5 s (22 directory objects: the three applications' and the Agent ID objects); smoke plan exit 2 in 28 s; offboard in 57 s, plan refused (exit 4), identity gone 58 s after the apply started; **destroy in one pass**: platform 33 min 0 s, estate 2 min 32 s, no blueprint or agent identity of the deployment live afterwards, nothing left against the subscription as it was before: **passed** |
+| Integration suite against real services | `go test -race -run Integration ./internal/cloud/azure/` against a storage account and vault made by `internal/cloud/azure/testdata/integration` (8 resources, 3 min 24 s): 6 tests and 23 subtests passed in 25 s, among them the three new record-store subtests (a conditional delete under concurrency, a delete racing an update, a scan while the kind changes); the fixture destroyed in 50 s |
+| Quickstart on hardened | below |
+| Generate and drift with a real sensitive attribute | below |
+| Entra Agent ID | below |
+| GitHub Actions callers | below |
+
+### Quickstart, section by section, on the hardened profile
+
+As the estate's developer (the suite's caller identity), from a copy of the estate in a git
+repository with a local bare origin.
+
+| Section | What ran | Result |
+|---|---|---|
+| 2. Plan uncommitted code | `iac plan` in `payments-dev/app` with an uncommitted edit of a default | exit 2 in 34.6 s; the edit shown (`name = "orders" -> "orders-qs-edit"`), sensitive values masked or `[REDACTED]`; the planted secret in no line |
+| | `iac plan` with no edit | `app`: exit 2 (the `legacy` destroy, as documented); `network`: exit 0 |
+| | `iac plan --all ..` from `app` | the five units of `payments-dev` in one result, exit 2 in 45 s |
+| | `iac plan live/payments-dev/fresh` | `1 to add`, exit 2; the state container still held only the three applied units' state |
+| | `iac plan --fast` | "live refresh was skipped (fast plan)", exit 0 |
+| | interrupt, then `iac attach` twice | exit 130 on interrupt; each attach printed the run's 23 lines, identical, exit 2 |
+| 3. Guarantees | the conformance suite | above |
+| 4. Other-cloud state | `iac plan live/payments-dev/gcp-state`; `iac plan --all live/payments-dev` | exit 0, "No changes" (43.7 s); the five units including the `gcs` one in one result |
+| 5. Onboard a workspace | `qs5` added (state prefix `qs5/`, the caller its developer, a sponsor for its agent identity): 21 resources in 2 min; a unit of it planned; the same unit with `--workspace payments-dev`; `qs5` removed (21 destroyed, 62 s); the unit planned again, and with `--workspace qs5` | planned with no repository change (exit 2); `--workspace payments-dev` denied by `location_rule` (exit 3); after removal `--workspace qs5` exits 4 (`authorization`, not assigned). A plain `iac plan` of the unit then printed "its state location is not onboarded to any workspace; using your only workspace payments-dev" and the API denied it with `location_rule` (exit 3), not exit 5 with `not_onboarded` as the quickstart then said: the CLI falls back to a caller's only workspace (on 2026-11-22 the caller had two). This finding led to the quickstart's section 5 being corrected |
+| 6. Local agent | `iac mcp` on stdio, driven by a plain JSON-RPC client: `tools/list`, then each of the seven tools | `check_source` passed (11 files); `list_units`; `plan` of `fresh` with `wait: false`, `get_status`, `get_result` (exit 2, the custom policy's advisory `fail`); `drift_check` refresh-only of `network` (exit 0); `generate_config` of `import-example` (configuration returned). The audit records say `caller_type: local_agent`. **First run of the local `drift_check`, `generate_config`, `check_source`, and `get_status` on Azure** |
+| 7. Refresh-only drift | the identity of `payments-dev/app` re-tagged out of band, `iac drift` | the tag change reported (exit 2); the state blob's ETag the same before and after |
+| | `iac drift --full`, then `--full --revision <sha>` | both reported it; the `--revision` check said "nothing is fetched or uploaded" |
+| | `iac generate import-example` | `resource "terraform_data" "imported"` returned, exit 2 |
+| | remote tools on `/mcp` | `tools/list`: 4 tools; `get_status`, `list_units`, `start_full_drift` of the recorded commit (a `drift_full` run, succeeded in 41 s); a `files` argument refused by the schema; a foreign `Origin` got `403` |
+| | service caller, `examples/drift-scheduler` | below: two checks from a VM's managed identity, the third refused by its quota (exit 3), an interactive plan straight after started and succeeded (exit 0) |
+| | cloud agent, `examples/github-cloud-agent` | the example's commands from a real GitHub Actions job (below): accepted as `cloud_agent`, plans exit 2, the refusals exit 4 |
+
+### Generate and drift with a real `azurerm` sensitive attribute
+
+A unit added to the estate copy for this (outside the repository), applied by the deployer:
+a Key Vault in the workload resource group with access policies (the apply identity manages
+secrets, `payments-dev`'s plan identity reads them), an `azurerm_key_vault_secret` whose value
+was a `random_password` (so it existed only in state and the vault), and a user-assigned
+identity. The first refresh-only check reported drift on the vault's access policies (the
+provider reads `null` permissions back as empty lists), so the state was refreshed once by the
+apply identity; the next check reported no drift.
+
+| Check | Result |
+|---|---|
+| `iac generate` of an `import` block for a secret made outside Terraform (`azurerm_key_vault_secret`, `azurerm` 5.14.0) | configuration returned with `value = var.azurerm_key_vault_secret_imported_value` and `value_wo = var.azurerm_key_vault_secret_imported_value_wo`, both declared at the end with `sensitive = true`; the secret's value in no line of the output. The run exited 1: OpenTofu's generated configuration for this type fails validation (both `value` and `value_wo`, and empty strings for two dates), which the result says, with "fix the generated configuration as the errors above describe". **Held**; the first generate with a real provider's settable sensitive attribute |
+| The secret's value changed out of band (a new version), `iac drift` and `--full` | `~ value = (sensitive value) -> (sensitive value)`, "1 changed and 0 deleted outside OpenTofu"; neither the old nor the new value, nor the new one base64-encoded, in any line. **Held** |
+| The identity deleted out of band, `iac drift` and `--full` | "`azurerm_user_assigned_identity.doomed` has been deleted", "1 changed and 1 deleted"; the full check also planned its re-creation. **Held** |
+| The unit's state | the same ETag before and after the four checks |
+| State in the other cloud: the `gcs` unit, `iac drift` and `--full` | exit 0, "No drift", the bucket refreshed through federation, as a plan does. The unit manages only a `terraform_data`, so no out-of-band change could be made in Google Cloud for it |
+
+The unit was destroyed afterwards (the vault purged).
+
+### Entra Agent ID
+
+| Step | Result |
+|---|---|
+| Federated credential on `payments-dev`'s blueprint, as the deployer | `201` in 0.6 s |
+| A token as the agent identity acting on its own | issued at the first attempt; the same claim names as on 2026-11-24, `idtyp = app`, `roles = [caller]`, no `appid` and no parent-application claim; the facet claims in another order (`xms_act_fct = "11 9 3"`, `xms_sub_fct = "9 3 11"`), facet 11 in both, which is what the API reads |
+| `iac whoami`, plan, drift | `cloud_agent`, `payments-dev: plan, drift`; plan of `payments-dev/network` exit 0 in 28.7 s; `drift --refresh-only` exit 0 in 4.6 s, the commit recorded with the agent principal as its uploader. **Held** |
+| Another workspace, `generate` | `network-prod/core` refused by the CLI (exit 4) and, with `--workspace network-prod`, by the API (`authorization`, exit 4); `generate` refused (`operation_not_allowed`, exit 4). **Held** |
+| Audit | 13 records with the agent principal and `cloud_agent`: `bundle_announce` (4), `bundle_upload`, `run_start` (2), `result_read` (2), `run_end` (2), and the two refusals as rejected `run_start` with `authorization` and `operation_not_allowed`. **Held** |
+| The blueprint's own token | refused by Entra, `AADSTS501051`. **Held** |
+| The credential removed | `204`; the blueprint's sign-in then refused, `AADSTS70025` |
+| **A full deployment with Agent ID destroyed in one pass** | the deploy test with Terraform (above): one `destroy`, no blueprint or agent identity left. **Held** |
+| **The Agent ID objects created with Terraform** | in that deployment (Terraform 1.17.2), and on its own: a root with only `modules/azure-agent-id` (a stand-in API application with the caller role, and a records table of its own) applied with Terraform, 14 resources in 35 s, and destroyed in one pass in 48 s |
+
+### GitHub Actions callers
+
+The deployment left up trusted this repository: `trusted_github_repositories` names it, by its
+numeric owner and repository IDs, for `payments-dev` with `plan` and `drift`. For the drift
+scheduler below, `service_callers` held a managed identity (`drift`, 12 runs an hour, 2 at a
+time) until the end of the run, when the entry and the identity were removed. Adding the
+repository added `token.actions.githubusercontent.com` to the proxy's allowlist, which
+replaced the proxy VM, as documented (the apply: 6 added, 1 changed, 3 destroyed, 5 min 26 s;
+a plan after it empty).
+
+- **A real GitHub Actions job as a cloud agent**: a job of this repository signed in to the
+  deployment with its own OIDC token (its subject in GitHub's ID-bearing form,
+  `repo:<owner>@<owner id>/<repository>@<repository id>:ref:<ref>`) and was recorded as
+  `cloud_agent`, with `plan` and `drift` in `payments-dev`. Plans of `app`, of `fresh`, and
+  `--all` (4 units) ran, each exit 2. Refused, each exit 4: a plan of the other workspace's unit,
+  `generate`, a drift check of a commit the token does not name ("Commit does not match the
+  token"), and a token for another audience. The job was a temporary workflow running the
+  example's commands, not the example file on its own events: it planned from an estate
+  repository of its own, because `iac` bundles the whole git working tree and in this
+  repository the source-check corpus stops the bundle (exit 5), and it fetched that repository
+  with the job's read token, because this repository is private.
+- **The permission check from GitHub**: an Entra application with federated credentials for
+  this repository's default branch and one working branch, and Reader on the subscription,
+  made with Terraform outside the repository. The job's federated sign-in succeeded; the check
+  then stopped at its first Graph read, `GET /servicePrincipals(appId='<API client id>')`, `403
+  Authorization_RequestDenied`. Ownership of the three applications and of their service
+  principals, the other option the workflow's header names, was tried (run locally as the
+  application with a temporary secret, removed straight after): it gives an app-only token no
+  read, every read the check makes stayed `403`, and the ownership was removed. The check needs
+  `Application.Read.All` with admin consent, a tenant-wide grant: the owner decided on
+  2026-11-27 not to grant `Application.Read.All` for this run; recorded as an accepted gap. Two
+  findings for adopters: the federated credential's subject must be the one
+  `gh api repos/<owner>/<repository>/actions/oidc/customization/sub` reports (here the
+  ID-bearing form, not the `repo:<owner>/<repository>:ref:<ref>` the workflow's header shows),
+  and ownership alone does not give the check its reads.
+- **The drift scheduler as a service caller**, from a real managed identity (first run of its
+  `azure` token source): on a VM with a user-assigned identity named in `service_callers`,
+  with the hourly quota lowered to 2 for the test, three checks of `payments-dev/network` in a
+  row: exit 0, exit 0 ("No changes", the recorded commit and its uploader shown), then exit 3,
+  "refused by check `quota`: Hourly run quota reached"; an interactive plan straight after
+  started and exited 0. The audit has the caller as `service`: 2 allowed `run_start`, 1
+  rejected with `quota`, 2 `result_read`, 2 `run_end`. The quota was put back to 12.
+
+### Not run, and why
+
+- **The example workflow file on its own events**, and **a drift check that succeeds from
+  GitHub**, which needs the workflow on the default branch (the token must name the default
+  branch's commit); the job above ran the example's commands from a temporary workflow.
+- **The permission check past its first Graph read**: it needs `Application.Read.All` with
+  admin consent (above), which the owner decided on 2026-11-27 not to grant for this run;
+  recorded as an accepted gap.
+- **Drift across clouds, the GCP host's half** (state in Azure checked from a GCP host): not
+  part of an Azure run. The Azure host's half is above, without an out-of-band change.
+- **A hardened variant of the deploy test**: not built; both deploy tests ran on the minimal
+  profile, and the hardened deployment was applied by hand.
+- **The default proxy size** (`Standard_B2pts_v2`): not tried again (no quota for any
+  burstable family on 2026-11-24); the preflight accepted `Standard_D1pls_v7`.
+- Azure's own patch schedule, a command inside a warm instance, the billing basis of the idle
+  warm replica, and `image_mirror`: not part of this run.
+
+### Destroy (2026-11-26 and 2026-11-27)
+
+| What | Destroyed |
+|---|---|
+| The deploy test's minimal deployment, OpenTofu | one `destroy`: platform 34 min 59 s, estate 2 min 32 s; the test found nothing left against the subscription as it was before its apply |
+| The deploy test's minimal deployment with Agent ID, Terraform | one `destroy`: platform 33 min 0 s, estate 2 min 32 s; no blueprint or agent identity live, nothing else left |
+| The integration fixture | 8 resources in 50 s |
+| The root with only the Agent ID module, Terraform | 14 resources in 48 s, one pass |
+| The onboarded workspace (quickstart section 5) | 21 resources in 62 s, by removing it and applying |
+| The sensitive-attribute unit | 4 resources in 40 s (its identity had been deleted out of band); the vault purged, no soft-deleted vault left |
+| The outside proxy VM, its network, and the drift scheduler's identity | the identity with Terraform, then their resource group (3 min 5 s) |
+| The service caller entry | removed from the deployment with one apply (2 destroyed); a plan after it empty |
+
+**The hardened deployment, 2026-11-27**, after the GitHub runs, in the deploy guide's order,
+each in one pass with no error:
+
+| Step | Result |
+|---|---|
+| The cross-cloud root | 18 destroyed in 51 s: the workload identity pool, the service account, the custom role, and the bindings in the project, and the audience application |
+| The units' resources | `payments-dev/app` (its identity) 4 destroyed in 8 s; the `gcs` bucket with its state deleted |
+| The audit locks | taken out of state and deleted, as [Destroy](deploy-azure.md#destroy) says; no lock left |
+| The platform | 135 destroyed in 31 min 46 s, the Agent ID objects (three blueprints, their principals, the agent identities, and their role assignments) among them, about 11 s each |
+| The estate | 22 destroyed in 3 min 38 s |
+| The registry's resource group | deleted in 63 s |
+| The permission check's application | 5 destroyed (the application, its service principal, its two federated credentials, and its Reader role) |
+
+**What remains**, listed with the deployer's credentials after the last destroy:
+
+| Kind | Left |
+|---|---|
+| Resource groups | none of this run's (`NetworkWatcherRG` was there before) |
+| Container Apps environments, custom roles, locks, managed identities | 0 |
+| Role assignments in the subscription | the two that were there before |
+| Soft-deleted Key Vaults | 0 |
+| Soft-deleted Log Analytics workspaces | the hardened deployment's two, `log-<name>` and `log-<name>-audit`, kept 14 days by design (no charge), and three of earlier runs |
+| Live applications and service principals of this run | 0; the deployer owns no object |
+| Live blueprints and agent identities | 0 in the tenant |
+| Deleted applications | this run's in Entra's deleted items, which Entra empties after 30 days (the deploy tests purged their own) |
+| GCP project | no bucket, service account, active pool, or IAM member of this run; the pool is kept deleted by Google for 30 days and the custom role, restorable, for 7 |
+
+### Cost of the run
+
+Not read from billing; computed from East US list prices of 2026-11-26. The hardened
+deployment was up from about 15:25 UTC on 2026-11-26 to 15:30 on 2026-11-27, about 24 hours:
+its fixed charges (the environment's load balancer 0.025 USD an hour and public IP 0.005 USD
+an hour, the proxy VM `Standard_D1pls_v7` 0.0433 USD an hour and its disk, the warm runner's
+idle replica about 0.032 USD an hour) come to about 2.6 USD; the registry (Basic, 0.1666 USD a
+day) about 0.17 USD; the outside proxy VM (the same size, a Standard public IP, a 30 GB
+Standard disk) for about 3.2 hours about 0.16 USD. The rest is usage: about 990 runs on the
+hardened deployment (its audit records) and those of the GitHub jobs, and about 30 on the two
+minimal deployments (up for about 2 hours and 50 minutes, with no hourly charge), each a
+runner execution or a warm run of under two minutes (Consumption plan, largely inside the
+monthly free grant); under 1 GB of logs; the integration fixture, the Agent ID root, and the
+sensitive-attribute unit for minutes; and a bucket holding one small state file. **About 3 to
+5 USD in total**, most of it the hardened profile's fixed charges for the day it was left up
+(about 2.6 USD a day at this proxy size with one warm runner, above the 50 USD a month idle
+target because of the larger proxy size and the warm runner).
 
 ## Run of 2026-11-24, hardened profile
 
@@ -19,8 +348,8 @@ and the estate's repository were kept outside the repository. Every Azure comman
 a wrapper that loaded the deployer's credentials and refused to start unless the Azure CLI was
 signed in as the deployer; every Google command through one that refused unless gcloud used
 the GCP deployer's service account in its own configuration directory. Calls to the API used
-the conformance estate's test callers or the agent identity, with tokens from test issuers of
-the session's own; none used the deployer.
+the conformance estate's test callers or the agent identity, with tokens from test issuers
+created for the run; none used the deployer.
 
 ### The deployment
 
@@ -47,7 +376,7 @@ the session's own; none used the deployer.
   month**. The default size has still not run on a real deployment.
 - **Apply**: 139 resources. The first apply created 117 in 9 min 48 s (the Container Apps
   environment 2 min 42 s, after the proxy VM and its 180 s boot wait) and stopped on two
-  errors: the three blueprints (`403 Authorization_RequestDenied`: this session's own
+  errors: the three blueprints (`403 Authorization_RequestDenied`: the run's own
   variables named a sponsor that was not the group; a blueprint with the right sponsor was
   created at once, and one with none was refused `400 "No sponsor specified"`), and the proxy
   OS disk's tags ([defect 1](#defects-found-and-fixed-2026-11-24)). The second apply added
@@ -55,7 +384,7 @@ the session's own; none used the deployer.
   in 22.5 s.
 - **Cross-cloud root**: `deploy/crosscloud/azure-host-gcp-state` with `crosscloud_inputs` and
   `read_scopes = { payments-dev = [<project>] }`: 18 resources in 2 min 26 s, applied with the
-  GCP deployer's credential, in the one project, beside another session's deployment there,
+  GCP deployer's credential, in the one project, beside another deployment there,
   none of whose objects it touched.
 - **The sample units**: `payments-dev/network`, `payments-dev/app`, `network-prod/core`, and
   the mixed estate's `gcp-state` unit (copied as `payments-dev/gcp-state`, state in the
@@ -161,7 +490,7 @@ left violated or inconclusive.
 
 | Step | Result |
 |---|---|
-| Federated credential on `payments-dev`'s blueprint, as the deployer | `POST https://graph.microsoft.com/v1.0/applications/<blueprint object id>/federatedIdentityCredentials` (no type cast), issuer a test issuer of the session's own, audience `api://AzureADTokenExchange`: **201** in 0.7 s. The deployer now holds `AgentIdentityBlueprint.AddRemoveCreds.All` (its fresh Graph token listed it with the nine Agent ID permissions and `Application.ReadWrite.OwnedBy`). A list straight after returned no credential; a few minutes later, on `v1.0`, `beta`, and with the cast, it returned it |
+| Federated credential on `payments-dev`'s blueprint, as the deployer | `POST https://graph.microsoft.com/v1.0/applications/<blueprint object id>/federatedIdentityCredentials` (no type cast), issuer a test issuer created for the run, audience `api://AzureADTokenExchange`: **201** in 0.7 s. The deployer now holds `AgentIdentityBlueprint.AddRemoveCreds.All` (its fresh Graph token listed it with the nine Agent ID permissions and `Application.ReadWrite.OwnedBy`). A list straight after returned no credential; a few minutes later, on `v1.0`, `beta`, and with the cast, it returned it |
 | A token as the agent identity, acting on its own | the documented two steps: the blueprint signs in with the federated credential for `api://AzureADTokenExchange/.default` with `fmi_path` set to the agent identity's client ID, and the agent identity uses that token as its client assertion for `api://<API client id>/.default`. Issued at the first attempt |
 | The token's claims | names: `aio aud azp azpacr exp iat idtyp iss nbf oid rh roles sub tid uti ver xms_act_fct xms_ftd xms_sub_fct`. Values: `idtyp = app`, `xms_act_fct = "9 3 11"`, `xms_sub_fct = "11 3 9"`, `ver = 2.0`, `roles = [caller]`, `azpacr = 2`; `azp` is the agent identity's client ID, `oid` and `sub` its service principal's object ID; **no `appid`** (a v2 token) and **no parent-application claim** (`xms_par_app_azp` was absent). `internal/auth/entra.go` reads `azp` (or `appid`), the two facet claims (facet 11 in both), `idtyp`, and `oid`, and nothing else: the token was accepted as it is, and no change was needed |
 | `iac whoami` | `entra:agent:<client id>`, caller type `cloud_agent`, `payments-dev: plan, drift`. **Held** |
@@ -273,7 +602,7 @@ digest to a Basic registry in its own resource group. State, variables, logs, re
 copy of the estate's units were kept outside the repository. Every Azure command ran through
 a wrapper that loaded the deployer's credentials and refused to start unless the Azure CLI
 was signed in as the deployer. Calls to the API used the conformance estate's test callers,
-whose tokens came from a test issuer of the session's own (the mechanism the suite uses);
+whose tokens came from a test issuer created for the run (the mechanism the suite uses);
 none used the deployer.
 
 ### The deployment
@@ -438,7 +767,7 @@ and was removed at 16:33:10. For about 40 s both revisions had an instance polli
 (the run claim keeps each run to one runner). So a settings change reaches every run only once
 the old revision's replica is gone, here within a minute.
 
-**A runner stopped between receive and claim.** The session held `payments-dev`'s next
+**A runner stopped between receive and claim.** The test held `payments-dev`'s next
 dispatch message for 30 s as the workspace's plan identity, as a runner does before it
 claims, and never claimed or deleted it: the instance it stands for stopped. The queue's
 approximate message count stayed 1 while the message was hidden, and the job's scaler started
@@ -602,7 +931,7 @@ identities, a data collection rule), the estate's two resource groups (8 resourc
 units' managed identity among them), the registry's resource group, four custom roles, the
 three applications, and the Agent ID objects. Its fixed cost is the warm runner's idle
 replica (about 0.79 USD a day at the idle rate, up to 2.63 USD at the active rate) and the
-registry (0.167 USD a day). A later session destroys it.
+registry (0.167 USD a day), to be destroyed by a later run.
 
 ### Cost of the run
 
@@ -1362,7 +1691,8 @@ Some of what held, from the run:
   workspace is in the platform's Log Analytics workspace (FR-021).
 
 The full report of that run, sanitized in the same way, was this page's appendix until the
-2026-11-21 run replaced it; it is in the page's git history (commit `b29dd86`).
+2026-11-21 run replaced it. It was in a commit (`b29dd86`) from before the repository was
+published, which the published history does not contain.
 
 #### Not held, and why
 

@@ -2,10 +2,8 @@ package memory
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
-	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -59,8 +57,9 @@ func TestRunnerIdentityContract(t *testing.T) {
 }
 
 // Append never overwrites a record, even one a Put wrote under the key the
-// next append would have chosen. (A host-independent version belongs in
-// contracttest.RecordStore.)
+// very first append would have chosen. contracttest.RecordStore checks the
+// same guarantee host-independently, but only for keys after a first append,
+// since it can't know a host's key format; this one knows the memory store's.
 func TestAppendNeverOverwritesAPut(t *testing.T) {
 	ctx := context.Background()
 	s := NewRecordStore()
@@ -85,35 +84,6 @@ func TestAppendNeverOverwritesAPut(t *testing.T) {
 	recs, err := s.Query(ctx, "audit", "")
 	if err != nil || len(recs) != 4 {
 		t.Fatalf("%d records, err %v; want 4", len(recs), err)
-	}
-}
-
-// IfVersion is atomic: of 20 writers holding the same version, exactly one
-// wins and the rest get ErrConflict. (Belongs in contracttest.RecordStore.)
-func TestIfVersionIsAtomicUnderConcurrency(t *testing.T) {
-	ctx := context.Background()
-	s := NewRecordStore()
-	v, err := s.Put(ctx, "runs", "race", []byte("start"), iface.Precondition{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var wins atomic.Int32
-	var wg sync.WaitGroup
-	for i := range 20 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, err := s.Put(ctx, "runs", "race", fmt.Appendf(nil, "%d", i), iface.Precondition{IfVersion: v})
-			if err == nil {
-				wins.Add(1)
-			} else if !errors.Is(err, iface.ErrConflict) {
-				t.Errorf("unexpected error: %v", err)
-			}
-		}()
-	}
-	wg.Wait()
-	if wins.Load() != 1 {
-		t.Fatalf("%d writers won, want exactly 1", wins.Load())
 	}
 }
 

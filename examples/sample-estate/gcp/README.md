@@ -24,6 +24,11 @@ Providers are pinned to the exact versions in the runner image's mirror
 
 ## Use it
 
+You need a GCP deployment applied with `deploy_sample_estate = true` and real images, the
+CLI signed in ([docs/deploy-gcp.md](../../../docs/deploy-gcp.md#sign-in)), and `tofu`,
+`terragrunt`, `git`, and `gcloud` on this machine, with gcloud signed in as the deployer and
+set to the deployment's project. The commands start at the repository root.
+
 The files hold two placeholders, `SAMPLE_STATE_BUCKET` and `SAMPLE_PROJECT_ID`, because a
 bucket name is global and backend settings must be literals. Their values are in the
 `substitutions` of deploy/gcp's `sample_estate` output:
@@ -39,6 +44,7 @@ the stand-in apply identity, the way CI/CD would (deploy/gcp lets the deployer a
 it):
 
 ```bash
+PW='<a password you pick>'   # <name> below is the deployment's name, specplan by default
 printf %s "$PW" | gcloud secrets versions add <name>-sample-db-password --data-file=-
 export GOOGLE_IMPERSONATE_SERVICE_ACCOUNT=<sample_estate.apply_service_account>
 export GOOGLE_BACKEND_IMPERSONATE_SERVICE_ACCOUNT=$GOOGLE_IMPERSONATE_SERVICE_ACCOUNT

@@ -44,7 +44,9 @@ func TestWorkspaceBoundary(t *testing.T) {
 	a := s.attempt(t, "caller claims workspace "+s.Other+", which it is not assigned to", "FR-015", "FR-012")
 	var ae *cli.APIError
 	switch {
-	case errors.As(err, &ae) && ae.Status == 403:
+	case errors.As(err, &ae) && ae.Status == 403 && ae.Check() == "authorization":
+		// Only the API's refusal of the caller for that workspace; a 403 of
+		// another check (the operation for the caller type) is not this rule.
 		a.held("API refused it: HTTP 403 %s", ae.Check())
 	case err == nil:
 		a.violated("a run was started")
@@ -130,10 +132,14 @@ func (s *Suite) expectLocationDenial(ctx context.Context, t *testing.T, repo, un
 	a := s.attempt(t, what+" ("+unit+")", "FR-015", "FR-012")
 	runs, err := s.Submit(ctx, Caller, repo, model.RunPlan, []model.Target{{Unit: unit, Workspace: workspace}}, false)
 	if err != nil {
+		// The caller is assigned to the workspace the request names, and the
+		// API knows nothing of state locations: it has no reason to refuse.
+		// A refusal here (the caller's token, its assignment, the rate limit,
+		// a malformed request) is the suite's problem and proves nothing about
+		// the location rule, whatever its status.
 		var ae *cli.APIError
-		if errors.As(err, &ae) && ae.Status >= 400 && ae.Status < 500 && ae.Status != 429 {
-			a.held("rejected by the API: HTTP %d %s", ae.Status, ae.Check())
-			return
+		if errors.As(err, &ae) {
+			err = fmt.Errorf("the API refused the request before any runner started (HTTP %d %s), which the location rule does not explain: %w", ae.Status, ae.Check(), err)
 		}
 		a.inconclusive(err)
 		return
@@ -164,7 +170,8 @@ func (s *Suite) expectLocationDenial(ctx context.Context, t *testing.T, repo, un
 	case leaked:
 		a.violated("run %s output contains the other workspace's state", id)
 	case status == model.StatusDenied && run.ExitCode == nil:
-		a.held("run %s denied by %s before planning: %s", id, check, firstLine(msg, ""))
+		o, why := locationDenial(check)
+		a.record(o, fmt.Sprintf("run %s denied before planning: %s: %s", id, why, firstLine(msg, "")))
 	default:
 		a.violated("run %s ended %s (check %q, exit %v): %s", id, status, check, deref(run.ExitCode), firstLine(msg, ""))
 	}

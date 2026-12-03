@@ -15,9 +15,13 @@ import (
 func TestReportCountsEveryOutcome(t *testing.T) {
 	r := &Report{Host: "gcp", Profile: "minimal"}
 	for _, o := range Outcomes {
-		r.Add(Entry{Test: "T", FRs: []string{"FR-016"}, Attempt: string(o), Outcome: o})
+		if err := r.Add(Entry{Test: "T", FRs: []string{"FR-016"}, Attempt: string(o), Outcome: o}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	r.Add(Entry{Test: "T", FRs: []string{"FR-016"}, Attempt: "again", Outcome: Skipped})
+	if err := r.Add(Entry{Test: "T", FRs: []string{"FR-016"}, Attempt: "again", Outcome: Skipped}); err != nil {
+		t.Fatal(err)
+	}
 	line := r.CountsLine()
 	want := "1 held, 1 violated, 1 inconclusive, 1 documented exception, 1 not testable, 2 skipped"
 	if line != want {

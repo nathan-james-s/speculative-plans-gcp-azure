@@ -156,7 +156,7 @@ variables {
   # deploy_sample_estate is left at its default (false): see the run below.
   admins = ["entra:00000000-0000-0000-0000-000000000001"]
 
-  # Two workspaces under different prefixes of one container (T075).
+  # Two workspaces under different prefixes of one container.
   workspaces = {
     team-a = {
       state_locations = [{ backend = "azurerm", account = "ststate", container = "tfstate", prefix = "team-a/" }]

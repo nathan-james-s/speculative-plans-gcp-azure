@@ -40,6 +40,9 @@ var contentDataSources = map[string]string{ // #nosec G101 -- data source type n
 	"google_iap_client":                                          "reads an OAuth client secret",
 	"google_vmwareengine_nsx_credentials":                        "reads administrator credentials",
 	"google_vmwareengine_vcenter_credentials":                    "reads administrator credentials",
+	"google_runtimeconfig_variable":                              "reads a stored configuration value",
+	// A VM's serial console output, where boot scripts often print secrets.
+	"google_compute_instance_serial_port": "reads a VM's serial console output",
 	// Decryption and credentials made with the runner's identity.
 	"google_kms_secret":                   "decrypts data with a KMS key",
 	"google_kms_secret_asymmetric":        "decrypts data with a KMS key",
@@ -59,6 +62,13 @@ var contentDataSources = map[string]string{ // #nosec G101 -- data source type n
 	"azurerm_storage_table_entities":     "reads stored table entities",
 	"azurerm_function_app_host_keys":     "reads a function app's access keys",
 	"azurerm_source_control_token":       "reads a source control token",
+	// Automation account variables, which are often credentials.
+	"azurerm_automation_variable_bool":     "reads a stored automation variable's value",
+	"azurerm_automation_variable_datetime": "reads a stored automation variable's value",
+	"azurerm_automation_variable_int":      "reads a stored automation variable's value",
+	"azurerm_automation_variable_object":   "reads a stored automation variable's value",
+	"azurerm_automation_variable_string":   "reads a stored automation variable's value",
+	"azurerm_automation_variables":         "reads stored automation variables' values",
 	// Credentials minted from keys.
 	"azurerm_storage_account_sas":                "signs a storage access token",
 	"azurerm_storage_account_blob_container_sas": "signs a storage access token",

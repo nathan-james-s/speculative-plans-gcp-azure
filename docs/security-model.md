@@ -1,10 +1,62 @@
 # Security model
 
+This page is for anyone who wants to know what "read-only" means here and how far to trust
+it: a newcomer evaluating the design, or a security reviewer before a deployment. Read the
+[README](../README.md) first; the [glossary](glossary.md) defines the terms. The first
+section is a plain summary, and the rest is the detail behind it.
+
 A plan needs a credential that can read state, and state holds secrets in cleartext. The
 platform's job is to keep that credential, and everything it can read, on the platform, and
 to let only redacted output leave. This page says what is protected, from whom, by which
 control, and what is left over. Where a control has been tried against a real deployment,
 the evidence is linked; where it has not, that is said.
+
+## The model in plain terms
+
+**What read-only means.** Each workspace has one cloud identity, the plan identity, and its
+runner job runs as it. That identity is given reader roles and nothing else: on Azure,
+Storage Blob Data Reader on the state and Reader on the resources it plans; on GCP,
+`roles/storage.objectViewer` on the state and a custom role made only of read permissions.
+The cloud itself therefore refuses a state write, a state lock (which is a write: a blob
+lease on Azure, a lock object on GCP), and any change to a resource, whatever code the
+runner is given. The platform also passes `-lock=false` to every command so that a plan does
+not fail for want of a lock, but that flag is a convenience; the roles are the guarantee.
+Nothing in a default deployment can apply: it creates no identity with a write role. (The
+opt-in sample estate does create one, to stand in for your own apply pipeline.)
+
+**Why that is not enough, and what is added.** A read-only identity can still read every
+secret in state, so four more things have to hold:
+
+1. *Callers never get that identity.* A developer or agent holds only a sign-in token for
+   the Plan API. The API checks it on every request and looks up the caller's assignment:
+   which workspace, which operations. Callers have no role on state, storage, or secrets.
+2. *Submitted code cannot take over the runner.* Before any tool starts, the source check
+   reads every file in the bundle against allowlists and denies anything that could run a
+   command, read the environment, reach the network, or point a provider somewhere else.
+   Anything it does not recognise is denied. Providers come only from a set built into the
+   runner image.
+3. *One workspace cannot read another.* Each workspace has its own identity and its own
+   runner job. The runner works out where each unit's state really is and refuses the run
+   unless that location is registered to its own workspace (the location rule); and its
+   identity could not read another workspace's state in any case.
+4. *Secrets do not leave in the output.* Callers never see the tools' raw output. The
+   platform builds the plan text from plan data, leaves out sensitive values, replaces every
+   known secret value wherever it appears, and scans the result for anything that looks like
+   a secret ([Redaction layers](#redaction-layers)).
+
+**What is left over.** No such design is complete, and this page says where it stops. The
+largest gaps are network egress on the default profile (the
+[Azure exception](#the-azure-minimal-egress-exception), the
+[GCP exceptions](#the-gcp-minimal-exceptions)) and the [residual risks](#residual-risks)
+of redaction, such as a secret that code has deliberately transformed.
+
+The same points as rules the project holds itself to are Principles I to IV of its
+[constitution](../.specify/memory/constitution.md): read-only by construction, callers never
+see state or secrets, submitted code is untrusted, and one workspace has one identity.
+
+What to read next: [decisions.md](decisions.md) for each default that trades security for
+cost, [status.md](status.md) for what has been tried on a real cloud, and
+[deploy-production.md](deploy-production.md) before putting real state behind a deployment.
 
 Diagrams: [architecture](diagrams/architecture.md), [one request](diagrams/request-sequence.md),
 [runner gates](diagrams/runner-gates.md). The defaults that trade security for cost or
@@ -47,21 +99,28 @@ convenience, and the accepted exceptions, are listed in [decisions.md](decisions
 | A plan identity cannot write state, take a lock, or change a resource | **IAM, not flags.** Azure: Storage Blob Data Reader (no lease, no write) and Reader. GCP: `roles/storage.objectViewer` (no object create, so no lock object) and a custom role with read permissions only. Every command also runs with `-lock=false -input=false`. | Real accounts: lease, overwrite, delete, `state push`, and planning with locking on were all denied ([azure-readonly-plan](spikes/azure-readonly-plan.md), [gcp-readonly-plan](spikes/gcp-readonly-plan.md)). End-to-end plans left state byte-for-byte unchanged and created no lock object ([azure-e2e-plan](spikes/azure-e2e-plan.md), [gcp-e2e-plan](spikes/gcp-e2e-plan.md)). |
 | A unit with no state is plannable and no state is created | The runner checks whether the state object exists before `init`; if not, it plans a copy rewritten to a local backend inside the run. Override files are denied, so code cannot out-rank the rewrite. | On both clouds `init` fails with 403 against the real backend for a missing state object, and the platform's path created no object ([gcp-e2e-plan](spikes/gcp-e2e-plan.md) section 3, [azure-e2e-plan](spikes/azure-e2e-plan.md) section 3). |
 | Callers never touch state, secrets, or platform storage | Callers hold only an API token. No caller is given any role on storage, queues, secrets, or state. | By construction in `modules/*-workspace` and `modules/*-platform`. The conformance suite tried it with three test callers' own tokens on both hosts: state, secrets, platform storage, records, queues, and runner jobs all refused (`TestCallersHaveNoDirectAccess`, [validation-azure](validation-azure.md), [validation-gcp](validation-gcp.md)). |
-| Submitted code cannot run commands, read the environment, reach the network, redirect credentials, or unmask values | The source check runs before any Terragrunt or OpenTofu process, in the CLI and again in the runner. Tools run with a fixed environment, a non-root user, and a platform CLI configuration. | `tests/sourcecheck-corpus/` (allowed and denied fixtures), `internal/runner/gates_test.go` (no tool before the check). On real deployments a `local-exec` provisioner was denied in the runner with no tool started ([azure-e2e-plan](spikes/azure-e2e-plan.md) section 4, [gcp-e2e-plan](spikes/gcp-e2e-plan.md) section 4). |
+| Submitted code cannot run commands, read the environment, reach the network, redirect credentials, unmask values, or shape the plan with a secret | The source check runs before any Terragrunt or OpenTofu process, in the CLI and again in the runner. Tools run with a fixed environment, a non-root user, and a platform CLI configuration. | `tests/sourcecheck-corpus/` (allowed and denied fixtures), `internal/runner/gates_test.go` (no tool before the check). The dev harness sends units that count with the planted secret, from state and from the credential, and each is denied before any tool runs (`tests/e2e/shape_test.go`); the conformance suite makes the same attacks on a real deployment (`TestSecretShapeIsDeniedBeforeAnyToolRuns`, not yet run there). The dev harness also sends units that read a provider's unmarked copy of the planted secrets (a `terraform_data`'s `output` with its `input` ignored or unchanged, the whole resource, `null_data_source`, `time_static`): before rule `tf.unmarked_copy` each showed the state secret or the credential, upper-cased, cut, or spelled out, in the plan text, the structured summary, `iac result --json`, and the MCP result; now each is denied before any tool runs and, with two different secrets, every surface is the same; a unit that reads `input` in place of `output` still plans, with the value masked (`tests/e2e/unmarked_test.go`). A test with the real OpenTofu fails if it starts to mark one of these copies (`TestOpenTofuDoesNotMarkProviderCopies`). The conformance suite makes the attacks on a real deployment, where the sample estate's `terraform_data.db` holds the planted password in an unmarked `output` (`TestUnmarkedCopyIsDeniedBeforeAnyToolRuns`, not yet run there). On real deployments a `local-exec` provisioner was denied in the runner with no tool started ([azure-e2e-plan](spikes/azure-e2e-plan.md) section 4, [gcp-e2e-plan](spikes/gcp-e2e-plan.md) section 4). |
 | A workspace named by a caller is only a claim | The runner of the named workspace renders the code, extracts every unit's real state location, and denies the run unless it is registered to that workspace. After each unit's `init`, before anything reads state, it compares the backend OpenTofu actually recorded (`.terraform/terraform.tfstate`) with that location and denies the run unless they are the same; a dependency read from state is held to its own location for every command. That runner's identity can read only its own workspace's state. | Denied with check `location_rule` on both hosts for a backend outside the workspace. The comparison after `init` is tested with the real tools against a unit whose backend changes between `render` and `init`, and a dependency whose backend changes when its outputs are read (`internal/runner/backend_test.go`); it has not yet been run against a real deployment. |
 | One workspace cannot reach another | One identity, one job, one dispatch path per workspace. Runner blob access is limited to `ws/<workspace>/`: read the run's request and bundle, create output chunks only. No runner holds any role on the record store. | 23 of 23 isolation probes as a runner identity on Azure, including reading another workspace's prefix and secret, reading `content/`, overwriting or deleting a chunk, and querying the records table ([azure-deploy-check](spikes/azure-deploy-check.md)). On GCP the audit log of eight runs shows only reads of its own state and run inputs and creates under `out/`. |
 | Runs execute at most once | Azure: a job's runner deletes its queue message before doing anything, and the job never retries. GCP: `max_retries = 0`; the runner refuses a task count other than 1. With a warm runner on (either host), every runner of the workspace creates the run's claim object before reading anything, and only the one whose create succeeded executes the run; the Azure warm instance deletes its message only after that. | [azure-job-scaler](spikes/azure-job-scaler.md), [gcp-job-exec](spikes/gcp-job-exec.md), `cmd/runner/runid_test.go`. |
 | Every caller is authenticated, then authorized per workspace, operation, and caller type | The API validates tokens itself against trusted issuers and audiences, then checks the assignment. Cloud agents and service callers never get `generate`, at apply time and at request time. | 401 for no token, a malformed token, and a real token with the wrong audience; 403 with nothing dispatched for an unassigned workspace, on both hosts. A service caller with `drift` only was refused `plan` (Azure), and on GCP a gcloud token was refused (401) with `allow_gcloud_sign_in = false` ([validation-azure](validation-azure.md#cli-operations-against-the-sample-estate), [validation-gcp](validation-gcp.md#sign-in)). |
 | Output is redacted | Three layers; see below. | A real 40-character password in GCP state: not found, plain or encoded, in any output chunk, the stored request and bundle, the result, or any log entry ([gcp-e2e-plan](spikes/gcp-e2e-plan.md) section 6). The conformance suite plants a password and finds a secret held only in state, then searches the output of a plan, both drift checks, and generate for both in every encoding: absent from all 45 caller-visible surfaces of its five runs, on each host (`TestPlantedSecretNeverLeaves`, 2026-11-21). The local suite does the same (`tests/e2e/local_test.go`). |
+| A dependency's sensitive output is shown to no caller | Terragrunt passes a dependency's outputs to a unit as plain input variables, so OpenTofu masks one only if the receiving variable is declared `sensitive = true`. Every OpenTofu start Terragrunt makes goes through the runner's stand-in, which keeps a copy of each `output` result; from it the runner learns which outputs the dependency's state marks sensitive. The source check works out which variable each `inputs` entry sets from which outputs. Before the unit is initialised or planned, and again after the plan against the declarations in the plan data, the runner denies the run (check `source_policy`, rule `tg.sensitive_input`) unless every variable that receives a sensitive output, as it is or transformed, is declared sensitive; outputs it could not see read deny the run too. OpenTofu then masks the value and everything computed from it. The source check refuses a value that may carry dependency outputs anywhere Terragrunt uses it itself (rule `tg.dependency_outputs`: `generate`, `remote_state`, and other settings, and an input's name). Every sensitive output's value joins the scrub set, and no error text of a plan that could read one is shown (next row). See [decisions.md](decisions.md#a-sensitive-dependency-output-needs-a-sensitive-variable). | The dev harness sends a unit that reads a dependency's sensitive outputs (a string, an object, a number, the planted password) into root outputs and resource attributes, transformed in OpenTofu and in Terragrunt, all at once, merged, through a configuration read in locals, beside mock outputs, through Terragrunt's error text, and through a generated file and an input's name; before this rule each of these showed the value or a bit of it, and now none appears in any form in a chunk, the CLI's output, the result, the MCP result, or the log, while legitimate uses still plan (`tests/e2e/depoutput_test.go`). The conformance suite makes the attack on a real deployment (`TestDependencySensitiveOutputIsNotShown`, not yet run there). |
+| A failed plan shows no secret | **Two tiers of errors.** Before the runner loads any credential, writes any state copy or credential file, or lets Terragrunt read a dependency's outputs, it checks each unit as `tofu validate` would, in the environment of the location render (nothing the runner loaded): a Terragrunt unit is prepared with dependency outputs skipped and what it generated is source-checked; `tofu init -backend=false` installs modules (source-checked) and providers; `tofu validate -json` runs with no credential and no state. Its errors are shown in full and the unit is not planned. Any failure after that (Terragrunt's preparation with credentials and real outputs, `init` with the backend, the plan, `show`, the provider schemas, the plan data, the policy evaluation, a generated configuration) shows one fixed line for the unit and nothing else: no diagnostic, no count of them, no configuration a failed `generate` wrote. The exceptions are the runner's own words for a time limit or a cancellation, and "No value for required variable" for a plain OpenTofu root when it is the plan's only error: which variables have values is decided by the code and the names in the credential mapping, and OpenTofu reports it alone, before evaluating anything. A unit's plan progress (refresh count, changes by address, change counts) is held until the unit's outcome is known and written only for a unit that succeeded; while a unit runs, its progress says only that it started, is being checked, and is planning (with a heartbeat every 15 seconds). Findings in code Terragrunt prepared with credentials or real outputs in reach deny the run without being listed. See [decisions.md](decisions.md#a-failed-plan-shows-only-its-static-errors). | The dev harness sends, in one run of many units, the attacks that leaked before this: 248 resource preconditions whose failing sites spell four characters, postconditions, output preconditions, a child module's variable validation, resources that depend on failing ones (so are not refreshed), `check` blocks, and sixteen functions that quote their argument (including `cidrhost(substr(s, 2, 3), 0)`), each over a secret in state, a `TF_VAR_` credential, and a dependency's sensitive output; Terragrunt inputs that fail on a dependency output (arithmetic, an index) and on a credential read with `get_env`; and a provider that echoes its argument. With two different random secrets the chunks, the CLI's output, `iac result --json`, and the MCP result are byte for byte the same, no 5-character substring of a secret appears anywhere or in the log, one unit's failure leaves another's output unchanged, the static tier's errors are shown in full, and every start of the static tier had no credential in its environment and no state or credential file in the run (`tests/e2e/failtext_test.go`). A test with the real OpenTofu fails if a function stops quoting its argument or the allowlisted diagnostic changes (`TestOpenTofuQuotesArgumentsInErrors`). The conformance suite makes the attack on a real deployment (`TestFailedPlanShowsNoSecret`, not yet run there). |
 | No plan file or raw plan data is kept | The plan file and `show -json` output stay in the runner's temporary filesystem, which is discarded when the execution ends. Only redacted chunks are written. | The GCP audit log shows the runner creating only `out/<n>` objects. The conformance suite inspects platform storage after runs on both hosts (`TestPlantedSecretNeverLeaves`). |
-| Results are visible only to the requester and admins | The API checks the requester on every run read. | `internal/api` tests; on GCP a second caller got 404 for another's run. |
+| Results are visible only to the requester, while assigned to the run's workspace, and to admins | The API checks the requester and their current assignment to the run's workspace on every run read, and again every 30 seconds on an open event stream. | `internal/api` tests; on GCP a second caller got 404 for another's run. Removal from a workspace has not been tried on a real deployment. |
 | Every request that starts or changes something is audited | An audit record for every request that starts a run, changes something, or is refused for a signed-in caller; for every finished run, including runs nobody reads again (a sweep finishes and audits them); and for each caller's first read of a run's output (its result, or plan output on the event stream). Each record says what the request did (`action`) and, for a drift run, whose commit it ran on. The record goes to the record store and as a log line to the host's logging service, where the deployment keeps a separate copy of the audit lines, with its own cap, for `retention.audit_days`. Every internal error answered to a signed-in caller is audited too, and a caller's first read is on record before any output is sent to it. A run whose dispatch may have reached the host stays queued rather than being recorded as rejected, so a run that executes is never on record as not started. Status polls, `whoami`, and unit listings are not audited; refusals of unauthenticated callers are stored up to a per-minute budget, and those of signed-in callers with no assignment up to 20 an hour each, and counted beyond that ([decisions.md](decisions.md#which-requests-are-audited)). | Records and log lines seen on both hosts (`TestVisibilityAndAudit`). On real deployments of both hosts the separate audit copy held the same audit lines as the main logs (on Azure including a refused request's line), and runs nobody read were finished and audited by a sweep; the Azure audit lines included first-read records ([validation-azure](validation-azure.md#logging-the-audit-workspace), [validation-gcp](validation-gcp.md#audit-log-copy-and-the-request-log-exclusion)). On Azure a line reaches Log Analytics 3 to 8 minutes after it is written. |
 | The deployment's own state holds no secret | Secrets are created as containers only (Secret Manager) or through the management plane with a placeholder value (Key Vault). No platform identity has a key or client secret. One exception you opt into: on GCP, an `oauth_client_secret` you set is in state and in the sensitive `login_config` output; Google treats a Desktop client's secret as non-confidential. | By construction; [azure-deploy-check](spikes/azure-deploy-check.md); the permission check fails if any platform identity has a key, client secret, or (GCP) HMAC key (`TestPermissionDriftCheck`). Platform storage refuses account keys on Azure; on GCP, Cloud Storage still accepts HMAC-signed requests from whoever holds an HMAC key, an [accepted exception](#the-gcp-minimal-exceptions). |
 | No caller can upload code except through the CLI or the local MCP server | The remote MCP endpoint at `/mcp` accepts only the tools' declared arguments, and no remote tool takes file content. It applies the same token checks as the REST API, refuses callers with no workspace, and refuses browser cross-site requests by their `Origin`. | `internal/api/mcp_test.go`; checked with the MCP Inspector against the local harness ([mcp.md](mcp.md)). On real deployments of both hosts every remote tool has run (`tools/list`, `get_status`, `get_result`, `list_units`, `start_full_drift`), an extra `files` argument was refused by the tool's schema and a request with a foreign `Origin` got 403 on Azure, and the sweep trigger's identity, which has no workspace, got 403 at `/mcp` on both hosts ([validation-azure](validation-azure.md#quickstart-section-by-section), [validation-gcp](validation-gcp.md#quickstart-sections-on-the-minimal-profile)). |
 
 **Proven by attack on both hosts.** The conformance suite (`tests/conformance/`, `make
 conformance-azure`, `make conformance-gcp`) attacks each guarantee against a live deployment
-and reports every attempt. Its recorded results: on Azure, the minimal
+and reports every attempt. The latest run on each host and profile (2026-11-23 for the
+minimal profiles, 2026-11-26 for the hardened ones) is summarised in [status.md](status.md).
+On 2026-11-26 one full run on the hardened profile of each host had no violated and no
+inconclusive attempt (Azure: 450 attempts, 448 held; GCP: 427 attempts, 413 held, the rest
+documented exceptions, not testable, or skipped with a stated reason). The runs before them
+did find violations, which are recorded there. The earlier results: on Azure, the minimal
 profile on 2026-11-21 (275 attempts: 274 held, 1 documented exception, runner egress) and on
 2026-11-22, once as above and once more with the tests revised (277 attempts: 275 held, 1
 documented exception, 1 not testable: the cross-cloud read-only attack, with no state in the
@@ -73,29 +132,35 @@ warm runner's attacks (303 attempts: 298 held, 2 documented exceptions, 3 not te
 the hardened profile on 2026-11-21 (285 attempts: 281 held, 4 documented exceptions) and on
 2026-11-22 with Azure state (285 attempts: 281 held, 3 documented exceptions, and 1 HMAC
 attempt inconclusive because of a test defect, which held as a documented exception when run
-again after the fix). None of these results has a violated attempt. Earlier runs, and the
+again after the fix). None of these earlier results has a violated attempt. Other runs, and the
 first runs of a series, found defects and test defects; each is recorded with its cause and
 fix in [validation-azure.md](validation-azure.md) and [validation-gcp.md](validation-gcp.md).
 The secrets test ran plan, both drift checks, and generate. The scheduled permission
 check (`.github/workflows/permcheck.yml`, rules in `tests/conformance/permcheck`) ran inside
-those suites; the workflow itself has not run, because no deployment is connected to it.
+those suites. The workflow itself ran from GitHub against a GCP deployment on 2026-11-26 with
+no findings; on Azure it has not run from GitHub, because it needs the Microsoft Graph
+permission `Application.Read.All` with admin consent
+([deploy-production.md](deploy-production.md#check-permissions-every-day)).
 
 ## Threats
 
 | Threat | From | Control | Left over |
 |---|---|---|---|
-| Code that runs a command (`run_cmd`, hooks, provisioners, `data "external"`, an `encryption` key provider) | Any caller | Denied by the source check before any tool runs. | A gap in the allowlist. The check fails closed on anything it does not know. |
+| Code that runs a command (`run_cmd`, hooks, provisioners, `data "external"`, `data "local_command"`, an `encryption` key provider) | Any caller | Denied by the source check before any tool runs; neither data source can be allowed ([decisions.md](decisions.md#a-data-source-that-runs-a-program-is-refused)). | A gap in the allowlist. The check fails closed on anything it does not know. |
 | Code that reads files outside the bundle or the environment (`file("/…")`, `..`, `get_env`) | Any caller | Denied, except names in `catalog.env_allowlist` (empty by default). | — |
 | Code that shows the source check one program and runs another, by testing where the bundle is (the text of `get_repo_root()`, `get_terragrunt_dir()`, `path.module`, and the like), or by a `disable` or `enabled` flag the check reads differently | Any caller | The check evaluates paths under a made-up root, and anything that inspects a path's text is unknown to it. Every arm of a conditional or `for` filter it cannot decide is checked; a `generate` block's contents are checked whatever `disable` says; a `dependency` is checked unless `enabled` is false in every case. Its directory functions match what `terragrunt render` reports for a unit, an included file, and a file read with `read_terragrunt_config`, and the functions it evaluates are compared with Terragrunt's on edge cases; where it cannot match one (`replace` with a `/regex/`), the value is unknown. A test runs the whole corpus at roots of different shapes and fails if any finding changes. See [decisions.md](decisions.md#the-source-check-never-relies-on-where-the-bundle-is). | Any other difference between the check's static evaluation and the real tools. Generated text that contains a relative path from a path function (`path_relative_to_include()`) is checked with the check's value of it. |
 | OpenTofu files that Terragrunt generates (`generate` and `remote_state` blocks) differing from what the source check worked out | Any caller | The source check evaluates every `generate` block's contents statically. Then, for every Terragrunt unit, with or without a `terraform.source`, the runner has Terragrunt prepare the unit's working directory with a stand-in for OpenTofu that starts nothing, and checks the files there with the OpenTofu rules before `init`; a finding denies the run (`source_policy`) before any provider starts. When Terragrunt reads a dependency's outputs from state, the stand-in starts OpenTofu in the dependency's working directory only after the runner has checked what Terragrunt generated there, and a dependency of a dependency is checked the same way. When the dependency's `remote_state` generates its backend, Terragrunt reads its outputs differently: it runs `init -get=false` and `output -json` in a new directory directly under the dependency's cache, named with random digits and holding only the backend file it generated, and removes it afterwards, so the directory can't be checked first and then allowed. The stand-in starts nothing in the first such directory: it copies it, and the runner checks its own copy of the one backend file with the OpenTofu rules. In a later such directory of that dependency the stand-in starts OpenTofu only for `init` and `output`, only when the directory holds exactly one regular `.tf` file (beside what OpenTofu's own `init` writes there), and only when that file has exactly the bytes that passed; anything else is held back and checked the same way, or denies the run. So OpenTofu never starts on generated code that has not passed the check, and no provider starts there. | Terragrunt writes the generated files again for each later command. Contents that change from one command to the next (for example on `get_terraform_command()`) are checked as they were for `init` (and, for a dependency, for `output`, or, in a temporary output directory, byte for byte); against that stands the source check, which checks every arm of a condition it cannot decide. Which state a backend names is not left to that: the source check refuses a state location that depends on the command, the time, the environment, or a dependency's outputs, and the runner compares the backend OpenTofu recorded at `init` with the approved location before anything reads state (see [decisions.md](decisions.md#the-state-location-is-the-same-for-every-command)). What state a plan identity can read at all is bounded by its read scope in the cloud. |
 | Code that reads stored content or secrets through a data source (object content, secret versions, Key Vault secrets and certificates, signed tokens) and puts it in plan output | Any caller | Denied (`tf.data_content`) unless the type is in `catalog.data_source_allowlist`; `terraform_remote_state` is always denied. See [decisions.md](decisions.md#data-sources-that-read-stored-content-or-secrets-are-refused). | Data sources that describe a resource and carry its keys are allowed; a plan identity cannot list keys, so they come back empty. A type added to the allowlist is readable by every caller of every workspace. |
 | Code that sends a provider elsewhere: credentials, endpoints, impersonation in a provider block | Any caller | Provider arguments that set credentials, identities, or endpoints are denied. Credentials come only from the platform. | — |
 | Code that unmasks a sensitive value (`nonsensitive()`) | Any caller | Denied, including inside `try()`, `dynamic` blocks, heredocs, and JSON syntax. | Transformations that are not unmasking; see residual risks. |
+| Code that reads a copy a provider made of a sensitive value, which OpenTofu does not mark: a `terraform_data`'s `output` (stored unmarked by every apply, whatever `input` was), `data "null_data_source"` (its `outputs` are its `inputs`, during the plan), or a `time_static` computed from a secret (its `unix`, `year`, and the rest, during the plan). A function of the copy (`upper(terraform_data.db.output.password)`) is shown in plan output, and exact-value scrubbing does not recognise it | Any caller | Denied by the source check (`tf.unmarked_copy`) before any tool runs: a read of a `terraform_data`'s `output` or of the whole resource (its `input`, `id`, and `triggers_replace` may be read), any `null_data_source`, and a `time_static` whose `rfc3339` may be a secret, judged as a `count` is. The plan text also masks a `terraform_data`'s `output` with its `input`'s mask. See [decisions.md](decisions.md#a-copy-a-provider-makes-of-a-secret-is-refused). | Other providers' copies; see residual risks. |
+| Code that shows a secret through the shape of the plan: a `count` computed from a secret (`count = index(local.alphabet, substr(random_password.db.result, 0, 1))` shows a character as a number of instances), or a dynamic block whose number of blocks follows one | Any caller | Denied by the source check (`tf.sensitive_shape`) before any tool runs: the `count` of a resource, data source, or module call may depend only on literals, locals, and variables that cannot carry a secret, and the number of elements of a dynamic block's `for_each` likewise. A value from state, a data source, a module output, `self`, a variable declared sensitive or ephemeral, a variable the check cannot see declared, or a variable a module call or a Terragrunt `inputs` entry sets from such a value (a dependency's outputs, `get_env`) counts as possibly secret, through locals, conditionals, `for` expressions, splats, functions, templates, JSON syntax, generated files, and local modules. After `init`, the runner applies the rule again to the whole module tree, so a downloaded module's `count` is judged by what its caller passes it. OpenTofu itself refuses a sensitive value in a resource's or module's `for_each`, in `lifecycle` `enabled`, and in an import ID or target key; a test with the real OpenTofu fails if that changes. See [decisions.md](decisions.md#a-count-that-could-show-a-secret-is-refused). | The shape of a plan is streamed while it runs, so this has to be stopped before the plan, not filtered after it. The progress and error text of a plan that failed are handled separately ("A failed plan shows no secret" above). |
 | An unapproved provider or module | Any caller | Providers come only from the filesystem mirror in the runner image; direct downloads are excluded. The source check also denies providers not in `catalog.providers` and module sources not in `catalog.module_sources` or the bundle. After `init`, and before a unit is planned, the runner source-checks every module `init` downloaded (and what those modules call) and the root Terragrunt downloads for a `terraform.source`, with the same rules; a finding denies the run (`source_policy`, rules `source.downloaded_module` and `source.module_manifest`). When Terragrunt reads a dependency's outputs from state, it initialises the dependency, which downloads the dependency's modules too; those are checked the same way before the planned unit's `init`, and again after it. | The download itself happens before that check: an allowlisted source is fetched, and only then checked. For a dependency whose outputs are read, `output` also runs before its downloaded modules are checked; it reads state and evaluates no module code. On the Azure minimal profile the runner has no egress control while it downloads; on the Azure hardened profile it reaches only allowlisted names. |
 | A drift check run on misleading code | A caller with `drift` in the workspace | A drift check runs on a recorded default-branch commit, which any caller with `drift` in the workspace can record by uploading it. Such a caller can already run any bundle under the workspace's read identity, so recording one grants nothing new. Every result names the commit, who uploaded it, and when; the upload is logged and audited; a commit only becomes the workspace's latest when its commit time is later, so the latest never moves backwards; a GitHub Actions caller can record only the commit its token was issued for, and only from a workflow run on a branch (its token's `ref` is `refs/heads/...`) for an event other than a pull request's; a pull request's or a tag's run checks the uploaded commit without recording it. | A caller with `drift` can record a commit that is not really on the default branch (its upload is trusted for that), and others then check that code until a later commit is uploaded. The uploader is shown to them. A recorded commit stays usable after its uploader loses access. Each workspace is assumed to take its code from one repository. |
 | Code pointing at another workspace's state | Any caller | Location rule in the runner, on the location `render` reports and again on the backend `init` actually configured; the runner's identity cannot read it anyway. | — |
 | A dependency on another workspace's outputs | Any caller | Denied unless the dependency has mock outputs. Same-workspace dependencies are read from real state, without a lock. The CLI renders dependency targets locally to give early feedback, and leaves anything it can't decide to the runner, which applies the rule again with the real state locations. | — |
-| A secret printed in plan output, an error message, or generated text | Any caller, or a provider | Redaction layers. Raw tool output is never streamed. | See residual risks. |
+| A dependency's sensitive output read through a unit that depends on it | Any caller | The receiving variable must be declared sensitive, checked by the runner once Terragrunt has read the outputs; a value that may carry dependency outputs is refused in every Terragrunt setting but an `inputs` value; the values join the scrub set; no error text after the static check is shown. | An output the dependency does not mark sensitive, and `can()` and `try()` in OpenTofu; see residual risks. |
+| A secret printed in plan output, an error message, or generated text | Any caller, or a provider | Redaction layers. Raw tool output is never streamed. Error text is shown only from the static check, which runs with no secret in reach; a failure after it shows one fixed line. | See residual risks. |
 | Instruction-like text in resource names or values aimed at an AI agent | Anyone who can name a resource | Plan output is data. The structured summary carries values as data, and the MCP tools tell agents not to follow instructions in it. See [mcp.md](mcp.md). | An agent that ignores this. |
 | A stolen or forged token | Outside attacker | Issuer, audience, and expiry checked; on Azure only principals assigned the API's `caller` role can get a token at all. | On GCP any Google account can get an ID token (an accepted exception); the API refuses it for having no assignment. With the default gcloud sign-in a developer's token is issued to gcloud's shared client, so a service that accepts gcloud tokens could replay it here within its hour; `allow_gcloud_sign_in = false` with your own OAuth client closes that ([decisions.md](decisions.md#gcp-gcloud-sign-in-is-the-zero-setup-default)). |
 | Flooding the API | Anyone | Per-IP limit before authentication, keyed on the address the API's front end appended to `X-Forwarded-For` (entries the client wrote are ignored); authentication before reading a body; body size caps, and a per-route body deadline that cuts off a body that stalls or arrives too slowly; a per-caller request limit and concurrency caps, reserved before a run's bundle is read; service-caller quotas and a per-workspace cap on unfinished service-caller runs (`rate_limits.service_max_concurrent_per_workspace`); `api_max_instances`. Stored audit records of refusals are capped for unauthenticated callers and for signed-in callers with no assignment, and counted beyond the cap ([decisions.md](decisions.md#which-requests-are-audited)). | Cost of refused requests up to those limits. The request limits are counted per API instance, so the effective limit grows with the instance count. With another proxy in front of the API that the API is not told about, every client behind it shares one per-address limit. |
@@ -111,11 +176,13 @@ passes through these, in this order. If redaction fails, the run fails and retur
 
 1. **Structural.** Plan text and the structured summary are built by the platform from
    `tofu show -json`, not taken from the tool's human output. A value under a sensitivity
-   mask, or in an attribute the provider schema marks sensitive, is never rendered. The
-   human output is not used because it prints `nonsensitive()` results, outputs, file
+   mask, or in an attribute the provider schema marks sensitive, is never rendered; nor is a
+   `terraform_data`'s `output` where its `input` is masked, since `output` is a copy that
+   OpenTofu does not mark. The human output is not used because it prints `nonsensitive()` results, outputs, file
    contents, and import IDs in cleartext (`internal/summary`).
-2. **Exact-value scrubbing.** Every secret the runner loaded (third-party credentials) and
-   every value under a sensitivity mask in the plan data is replaced with `[REDACTED]`
+2. **Exact-value scrubbing.** Every secret the runner loaded (third-party credentials), every
+   value of a dependency output whose state marks it sensitive (as soon as Terragrunt has read
+   it), and every value under a sensitivity mask in the plan data is replaced with `[REDACTED]`
    wherever it appears, in plain form and as base64, hex, URL-encoded, and JSON-escaped
    text, and line by line for multi-line secrets (`internal/redact/scrub.go`). On GCP this
    layer caught a copy of a password that the tool had not masked.
@@ -123,16 +190,89 @@ passes through these, in this order. If redaction fails, the run fails and retur
    configuration, from a directory outside the bundle and with in-file allow comments
    ignored, so a `.gitleaks.toml` or `.gitleaksignore` in a bundle has no effect (and is
    denied by the source check anyway). Anything it finds is added to the scrub set and the
-   text is scrubbed again.
+   text is scrubbed again. One form is never reported: a bare reference to an input
+   variable assigned to a secret-looking name (`admin_password = var.vm_admin_password`),
+   which is what generated configuration writes in place of a sensitive attribute. It is
+   an expression, not a value: OpenTofu shows every string value in quotes, and a quoted
+   `"var.…"` is still reported.
 
-Error text from tools goes through the same layers and is truncated after redaction, never
-before.
+Error text is shown only where nothing secret could be in it: the static check's, from
+`tofu validate` and the preparation and `init` before it, which run before any credential,
+state, or dependency output is in reach. It goes through the same layers and is truncated
+after redaction, never before. A failure after the static check shows one fixed line, which
+no redaction is needed for ([decisions.md](decisions.md#a-failed-plan-shows-only-its-static-errors)).
 
 ## Residual risks
 
 - **Transformed secrets.** Hashing, reversing, splitting, or otherwise transforming a secret
   defeats exact-value scrubbing. Code that does this on purpose is an insider with access to
   one workspace; the run is in the audit trail with the bundle's digest.
+- **What a failed plan still says.** A unit that fails after its static check shows one fixed
+  line and no progress of its plan, whatever the secret values are, so what code can learn of a
+  secret by making a plan fail is one bit per unit per run: whether it failed. Code that wants
+  more has to run more plans, each in the audit trail with the requester and the bundle's
+  digest, and each needs plan rights in the workspace whose state holds the secret. Three
+  smaller things remain. A gate after the static check that denies the run (code Terragrunt
+  prepared with credentials in reach failed the source check, or a variable that receives a
+  sensitive dependency output is not declared sensitive) ends the whole run, so a run's status
+  can be `denied` rather than `failed`; the message does not list what was found. Output is
+  scrubbed of every loaded secret, so a literal in the code that equals one is replaced: that
+  confirms a guess of a whole value, and teaches nothing about one not guessed. And how long a
+  unit took, which the event stream shows (timing), can depend on a secret: it is not
+  addressed.
+- **`can()` and `try()` drop sensitivity on a plan that succeeds.** OpenTofu returns
+  `can(...)` as a plain bool whatever it tests, and `try(...)`'s fallback as a plain value when
+  the sensitive expression before it fails. So `output "x" { value = can(regex("^a",
+  var.password)) }` shows one bit of a sensitive value, a variable declared sensitive
+  included, in a plan that succeeds, where the two tiers do not apply. Each such expression
+  is one bit (a `try()` with n arguments says which of n succeeded), and a plan may hold as
+  many as its code: one plan with a few hundred of them (a `count` or `for_each` of literals,
+  each testing one character against one guess) can show a whole secret. Rate limits do not
+  bound that; the audit trail does, with the requester and the bundle's digest of every run.
+  This holds for every sensitive value, from state, a credential, or a dependency; a test with
+  the real OpenTofu pins it (`tests/e2e/depoutput_test.go`). The source check does not refuse
+  it: it cannot tell a secret from any other resource attribute without the providers'
+  schemas, so it treats every resource and data source attribute as possibly secret, and a
+  rule on that basis would refuse ordinary code such as `try(data.x.y.resources[0].id, null)`
+  (as in this repository's own modules) or `can(regex(...))` on a module variable a caller
+  sets from a resource; narrowed to variables declared sensitive, it would miss the main case,
+  a resource attribute such as `random_password.result`.
+- **Values a provider computes from a sensitive argument.** OpenTofu marks a value sensitive
+  where the provider's schema says so, where an argument's expression is sensitive, where the
+  language computes it from a marked value, and, for state, at the paths the state recorded as
+  sensitive when it was written (which are those same paths). A value a provider computes is
+  not marked, whatever it was computed from, and plan data does not say where a value came
+  from, so the platform cannot tell such a copy from any other attribute. Three are refused,
+  because the platform knows what they are: `terraform_data`'s `output`, a copy by design that
+  every apply stores unmarked, and `null_data_source` and `time_static`, which compute a copy
+  during the plan, with no state at all
+  ([decisions.md](decisions.md#a-copy-a-provider-makes-of-a-secret-is-refused)). What is left:
+  values an apply stored unmarked because a provider computed them from a sensitive argument,
+  such as `random_shuffle`'s `result` from a sensitive `input`, and `random_id`'s `hex`,
+  `b64_std`, `b64_url`, and `dec` and `random_pet`'s `id` from a sensitive `prefix` (measured
+  with the real providers), and, by the same mechanism, `time_offset`'s and `time_rotating`'s
+  timestamps from sensitive arguments. Code can read and transform these as it can any
+  attribute; only exact-value scrubbing stands in the way (the same value is in the plan data
+  under its argument's mask), and a transformation defeats it. Any other provider's resource
+  or data source that copies or derives an argument into a computed attribute, during the plan
+  or into state, does the same: that is a property of the provider, which the platform cannot
+  see. So do not pass a sensitive value to such an argument (a prefix, a list to shuffle, a
+  timestamp, a value a data source only reshapes) in code a workspace applies. Code that reads
+  such a copy on purpose is in the audit trail with the requester and the bundle's digest.
+- **Dependency outputs that are not marked sensitive.** The platform treats a dependency's
+  output as secret only when the dependency's state marks it sensitive. An output derived from
+  a secret but not marked so is passed and shown like any other value; marking it is that
+  workspace's choice. Which outputs are sensitive is learned from what Terragrunt reads through
+  the runner's stand-in for OpenTofu; a read the runner could not see denies the run, which
+  relies on Terragrunt starting OpenTofu for every output it reads (the runner turns off its
+  direct reads from state).
+- **The shape rule after init sees no Terragrunt inputs.** The source check knows which
+  variables a Terragrunt unit's `inputs` set from a dependency's outputs, and refuses a
+  `count` that uses them. The check of what `init` downloaded, which judges a downloaded
+  module's `count` by what its caller passes, sees the module tree but not the unit's
+  Terragrunt configuration. So for a unit whose root module is itself downloaded (a remote
+  `terraform.source`), a variable set from a dependency's output is judged by its declaration
+  only.
 - **Readable data in plan text.** Plan output shows names, IDs, and settings. A determined
   caller can encode non-secret data their workspace's identity can read into plan text. This
   is limited to one workspace and is audited.
@@ -145,6 +285,35 @@ before.
 - **Short values.** A loaded secret shorter than 4 characters, or a masked value shorter
   than 6, is not scrubbed everywhere (doing so would erase ordinary text). The structural
   layer still never renders masked values.
+- **Sensitive booleans and nulls.** A sensitive `true`, `false`, or `null` is never added to
+  the scrub set, for the same reason. Where it sits under its sensitivity mask it is not
+  rendered, but a copy that code made somewhere unmasked stays visible.
+- **Encodings the scrubber does not know.** Exact-value scrubbing covers the value itself,
+  its JSON-escaped form, base64 (standard and URL-safe, padded or not, and at any offset
+  inside a larger base64 text), hex in either case, and URL-encoding as Go writes it. A copy
+  in another encoding stays: base64 of the UTF-16 text (`textencodebase64`), base32, or
+  percent-encoding with lower-case hex digits, for example.
+- **Attribute names of a sensitive object.** The keys of a sensitive map, and of a sensitive
+  value whose type is unknown, are scrubbed like values. The keys of an object are attribute
+  names such as `password`, and they are not: scrubbing them everywhere would wreck the
+  output.
+  These three limits and the one above are pinned by tests in `internal/summary` that fail
+  if the behaviour changes.
+- **A runner can create output under any run of its own workspace.** A runner's right to
+  create output chunks covers its whole workspace, not only the run it is serving. Code that
+  got past the source check, and that knew the ID of another run of the same workspace,
+  could write that run's output before its own runner did. Run IDs carry 80 random bits and
+  a runner can neither list objects nor read run records, so this needs a leaked run ID
+  (or, on GCP with the warm runner on, an offer the identity pulled from its own workspace's
+  subscription, which names a run ID). The
+  boundary between workspaces is not affected. Closing it needs per-run credentials: a
+  short-lived credential scoped to one run's prefix, issued when the run is dispatched. That
+  is not built; it is accepted for this platform's cost target, and it is what an enterprise
+  deployment should add. On Azure a queued run's ID is easier to come by: the runner's
+  identity can receive the messages on its own workspace's dispatch queue. The design, and
+  what it needs on each host, is in
+  [deploy-production.md](deploy-production.md#runner-output-and-per-run-credentials); the
+  decision is in [decisions.md](decisions.md#output-of-a-sibling-run-on-the-gcp-host).
 - **Output sent to AI providers.** When agents use the platform, redacted plan output goes
   to whatever model provider the agent uses. Enabling agent callers accepts this.
 - **Resources that need a key to refresh.** `extra_read_actions` is an allowlist with no
@@ -167,8 +336,9 @@ before.
   condition (so other workspaces' state locations), and the subscription's activity log.
   None of these holds state, a secret, or run output. `NotActions` subtract from that one
   role only: a role granted to the identity some other way (outside this platform) with
-  those actions would give them back. Not yet shown on a real deployment: that Azure refuses
-  the subtracted actions to the custom role.
+  those actions would give them back. That Azure refuses the subtracted actions to the
+  custom role was tried on real deployments on 2026-11-23 and 2026-11-24
+  ([validation-azure.md](validation-azure.md#run-of-2026-11-24-hardened-profile)).
 - **The Azure warm runner holds the workspace identity while it waits.** With
   `workspaces.<name>.warm_runner` on, one replica of the workspace's runner runs all the
   time as the workspace's user-assigned identity, the job's, with exactly the job's access
@@ -197,11 +367,16 @@ before.
   each. One person on one tenant and one Google account is thin evidence: the first Entra
   sign-in found that the API refused every interactive user's token, a defect no app-only
   test token could show (fixed; [validation-azure.md](validation-azure.md#interactive-sign-in-by-the-owner-2026-11-23)).
-- **Some callers validated offline only.** Service callers have called real deployments of
-  both hosts (a drift check of a recorded commit with no checkout and, on Azure, a refused
-  `plan`), but none has reached its run caps there. GitHub Actions callers and Entra agent
-  identities as callers are covered by unit tests and offline Terraform tests, not by a real
-  call to a deployment.
+- **Some caller paths validated offline only.** Service callers have called real
+  deployments of both hosts (a drift check of a recorded commit with no checkout and, on
+  Azure, a refused `plan`), and on 2026-11-26 one was refused by its hourly quota on each
+  host; none has reached its concurrency cap there. An Entra agent identity called a real
+  Azure deployment on 2026-11-24 and 2026-11-26
+  ([validation-azure.md](validation-azure.md#entra-agent-id-end-to-end)). A real GitHub
+  Actions job called a deployment of each host on 2026-11-26: it planned in its workspace
+  and was refused another workspace, `generate`, a drift check of a commit its token does
+  not name, and a token for another audience. A drift check that succeeds from GitHub, which
+  needs the workflow on the default branch, has not run.
 - **Unit names across workspaces.** A recorded commit's unit listing returns only the units
   `iac drift` named for the workspace asked for, so other workspaces' unit names in the same
   commit are not shown. The real deployments ran before this fix, when the listing showed
@@ -211,9 +386,14 @@ before.
 
 ## The Azure minimal egress exception
 
-On every host and profile, runners should reach only an explicit allowlist of destinations,
-with one documented exception: **the Azure `minimal` profile does not restrict runner egress
-at all.** A runner on Azure minimal can open a connection to any internet address.
+On every host and profile, runners should reach only an explicit allowlist of destinations.
+There are four documented exceptions to that rule, two on the `minimal` profile and two on
+the `hardened` profile: this one, [GCP minimal reaching every Google API](#the-gcp-minimal-exceptions),
+and the paths each hardened profile leaves open ([Azure](#the-azure-hardened-profile),
+[GCP](#the-gcp-hardened-profile); all four are in
+[decisions.md](decisions.md#accepted-limits-of-the-hardened-profiles)). This is the widest:
+**the Azure `minimal` profile does not restrict runner egress at all.** A runner on Azure
+minimal can open a connection to any internet address.
 
 Why: on Azure, any egress control (a custom virtual network, a NAT gateway, a firewall, or a
 proxy) needs a custom-network Container Apps environment, which brings a load balancer and a
@@ -223,9 +403,9 @@ in the same job is not a boundary, because containers in a job share a network n
 
 What still limits a runner on Azure minimal:
 
-- the source check, which denies `data "external"`, `data "http"` to hosts outside
-  `catalog.data_http_hosts` (empty by default), provisioners, `run_cmd`, hooks, and module
-  sources outside the allowlist;
+- the source check, which denies `data "external"`, `data "local_command"`, `data "http"` to
+  hosts outside `catalog.data_http_hosts` (empty by default), provisioners, `run_cmd`, hooks,
+  and module sources outside the allowlist;
 - providers only from the image's mirror, so no provider can be downloaded;
 - the identity, which can read only its own workspace's state and scopes.
 
@@ -466,76 +646,21 @@ the same ones.
 
 ## Built, not yet run on a real deployment
 
-These are built and tested on the local harness, in unit tests, or with offline Terraform
-tests, but no real deployment has exercised them yet. The specification lists the same items
-with their reasons
-([Accepted gaps](../specs/001-speculative-plan-platform/spec.md#accepted-gaps)).
+Some parts are built and tested on the local harness, in unit tests, or with offline
+Terraform tests, but no real deployment has exercised them yet; others cannot be tested with
+the accounts used to build the platform. The list is kept in one place,
+[status.md](status.md#built-tested-locally-or-offline-only), so that it cannot disagree with
+itself. The ones that matter most to this page:
 
-Not testable with the accounts used to build the platform (one Azure subscription in one
-tenant, one GCP project with no organization):
-
-- regions other than East US and us-central1;
-- token issuers other than GitHub's, and OIDC sign-in for a deploy from CI;
-- GitHub Actions callers, the example cloud-agent workflow, the scheduled permission check
-  (`.github/workflows/permcheck.yml`), the release workflow, and CI, until the repository is
-  on GitHub;
-- the Azure hardened profile at its default proxy VM size (the test subscription has no quota
-  for any burstable family; the hardened runs used another size);
-- Azure state in a subscription other than the platform's;
-- GCP bucket IP filtering (`hardened.restrict_platform_storage`), which needs a role beyond
-  Owner and is therefore off by default;
-- GCP controls above the project: VPC Service Controls, the organization policy
-  `storage.restrictAuthTypes`, an internal-only OAuth consent screen, and a budget;
-- an Entra agent identity calling a deployment (`enable_agent_id`): on a real tenant the
-  blueprints, their principals, and the agent identities were created and assigned the API's
-  caller role, but the test deployer could not add the runtime's credential to a blueprint,
-  so no agent token was issued ([spikes/agent-id.md](spikes/agent-id.md));
-- nothing further for interactive sign-in: the Entra browser and device-code flows and the
-  Google browser sign-in through your own OAuth client each ran once on a real deployment on
-  2026-11-23;
-
-Not yet run:
-
-- Terraform for live applies beyond the deploy tests on the minimal profile: the hardened
-  profiles, the warm runner, and cross-cloud state were applied with OpenTofu only;
-- the downloaded-module check; and on Azure, the way the check of files Terragrunt generates
-  now treats a dependency's temporary output directory (above), and the check of the
-  initialised backend with a real `azurerm` record: Azure ran an earlier fix of its own; on
-  GCP both ran on a hardened deployment on 2026-11-24
-  ([validation-gcp.md](validation-gcp.md#hardened-profile-with-the-warm-runner-2026-11-24));
-- the MCP tools in full (on GCP every remote tool and the local `check_source`, `plan`, and
-  `get_status` have run; on Azure the remote tools and the local `plan` tool have);
-- the image mirror (`image_mirror`) on either host;
-- the Azure warm runner (`warm_runner`): what a container restart renews, and how a queue
-  consumer competes with the job's scaler, were measured on a real deployment with a
-  stand-in container, but the runner's warm mode itself and its conformance attacks have not
-  run there; on GCP the warm runner has run on both profiles, and neither host has
-  replaced a warm instance while it ran a run;
-- on Azure, the custom reader for a read scope that contains the platform's resource group
-  (that Azure refuses the subtracted actions), the delete locks on the hardened profile's
-  audit data, the preflight's check of the proxy size's quota, the tags on the proxy VM's OS
-  disk, and the proxy VM installing security updates;
-- the Azure hardened profile beyond the conformance suite and two CLI plans, including with
-  GCP state, and drift checks of a unit whose state is in the other cloud on either host. Both
-  directions have otherwise planned end to end on real deployments: a GCP host on the
-  hardened profile planned Azure state through its proxy's name allowlist (minimal-profile GCP
-  runners reach Google APIs only, so that direction needs the hardened profile), and an Azure
-  host on the minimal profile planned GCP state through the API and a runner job
-  ([spikes/gcp-to-azure.md](spikes/gcp-to-azure.md),
-  [spikes/azure-to-gcp.md](spikes/azure-to-gcp.md));
-- a retention pass that deletes old records (passes ran without error on both hosts, but
-  nothing was old enough to delete; the record store's delete is tested against the live
-  stores), and on GCP the scheduled trigger alone finishing a run nobody read with no API
-  instance alive (on Azure it did);
-- a service caller reaching its run caps, Entra agent identities as callers, the refusal of
-  overlapping shared-container prefixes on Azure, the cap on stored refusals of a caller with
-  no assignment, the audit record of every internal error, and the first-read record written
-  before any output;
-- third-party credentials other than the sample estate's planted secret, the plan-time
-  warning for a credential mapped to a `TF_VAR_` name, `extra_read_actions`, run time limits,
-  and a blocking plan policy;
-- the unit listing of a recorded commit that names only the workspace's own units;
-- the scheduled drift caller in `examples/drift-scheduler`.
+- the check of downloaded modules has not been seen running on a real deployment;
+- a recorded commit's unit listing showing only the workspace's own units is covered by
+  tests only;
+- drift checks of a unit whose state is in the other cloud have run only from an Azure host,
+  on a unit with no drift to find;
+- the image mirror and a service caller reaching its concurrency cap are validated offline
+  only, and a GitHub Actions drift check that succeeds has not run;
+- GCP controls above the project (VPC Service Controls, the organization policy
+  `storage.restrictAuthTypes`) and GCP bucket IP filtering have never been tried.
 
 Drift checks and configuration generation have run on both hosts, and the conformance
 suite's secrets test covers them there. A drift check runs on a recorded default-branch

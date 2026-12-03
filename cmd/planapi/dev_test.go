@@ -58,6 +58,23 @@ func TestDevDuration(t *testing.T) {
 	}
 }
 
+// The harness dev mode builds never has the tests' hook that keeps a look at a
+// run's directory before it is removed (runner.DevHarness.BeforeRemove): no
+// setting or variable turns it on.
+func TestDevHarnessHasNoTestHook(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dev := &devDispatch{log: slog.New(slog.DiscardHandler)}
+	host, _ := memory.NewHost(dev.run)
+	if err := dev.start(ctx, host, model.ApprovedCatalog{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	h := dev.harness.Load()
+	if h == nil || h.BeforeRemove != nil {
+		t.Fatalf("dev harness %+v", h)
+	}
+}
+
 // The dev host with one warm workspace: its runs are claimed by the warm
 // runner and its delayed job finds the claim taken; another workspace's runs
 // go straight to the job and write no claim.

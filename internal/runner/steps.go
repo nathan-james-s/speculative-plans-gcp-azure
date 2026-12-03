@@ -441,8 +441,16 @@ func (p *pipeline) plan(ctx, toolCtx context.Context, units []*unitRun) model.Ru
 	var outs []unitOutput
 	timedOutRun := false
 	for _, u := range units {
-		p.chunks.progress(ctx, u.unit.Dir, Progress{Phase: PhaseStart})
+		if u.static != nil {
+			// The unit failed its static check, whose errors are shown.
+			out := p.buildUnit(toolCtx, u, *u.static)
+			p.finishProgress(ctx, u.unit.Dir, out.exitCode, nil)
+			outs = append(outs, out)
+			continue
+		}
+		stopBeat := p.startPlanning(ctx, u.unit.Dir)
 		r := p.planUnit(toolCtx, u, p.req.Fast)
+		stopBeat()
 		if r.denied != nil {
 			// Downloaded code failed the source check: nothing of the run is
 			// returned but the denial.
@@ -450,8 +458,11 @@ func (p *pipeline) plan(ctx, toolCtx context.Context, units []*unitRun) model.Ru
 			return r.denied.outcome
 		}
 		out := p.buildUnit(toolCtx, u, r)
-		code := out.exitCode
-		p.chunks.progress(ctx, u.unit.Dir, Progress{Phase: PhaseDone, ExitCode: &code})
+		if out.exitCode == model.ExitError {
+			// Nothing of a failed unit is shown but failureText.
+			out.text, out.summary = failureText(u, r), nil
+		}
+		p.finishProgress(ctx, u.unit.Dir, out.exitCode, r.progress)
 		outs = append(outs, out)
 		if r.timedOut || deadlinePassed(toolCtx) {
 			timedOutRun = true

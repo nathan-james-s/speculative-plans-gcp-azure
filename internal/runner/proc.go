@@ -25,7 +25,8 @@ type Cmd struct {
 	Stdout io.Writer
 	// Untrusted marks a process that runs as the tool user when one is
 	// configured: Terragrunt and OpenTofu, which evaluate submitted code, and
-	// the secret scanner, which reads output derived from it.
+	// the secret scanner and conftest, which read output derived from it.
+	// Every tool the runner starts is one.
 	Untrusted bool
 }
 

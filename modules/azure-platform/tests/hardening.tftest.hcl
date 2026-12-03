@@ -281,7 +281,7 @@ run "every_taggable_resource_carries_the_tags" {
   }
 }
 
-# --- Audit data (T172): kept from deletion on hardened, destroyable on minimal ----------
+# --- Audit data: kept from deletion on hardened, destroyable on minimal ----------
 
 run "minimal_audit_data_is_destroyable" {
   command = plan
@@ -322,4 +322,217 @@ run "hardened_locks_the_audit_copy_and_the_records" {
     condition     = azurerm_management_lock.audit["audit-logs"].name == "specplan-keep-audit-logs" && azurerm_management_lock.audit["audit-records"].name == "specplan-keep-audit-records"
     error_message = "the locks' names say what they keep"
   }
+}
+
+# --- Retention, access logs, credentials, budget -----------------------------------------
+#
+# Settings a deployment relies on without ever seeing them fail: each run below
+# fails when its setting is turned off, pointed elsewhere, or left out.
+
+# FR-052: run inputs and output are deleted after retention.output_days. A rule
+# that is present and disabled deletes nothing.
+run "the_retention_rule_is_on" {
+  command = plan
+  assert {
+    condition     = length(azurerm_storage_management_policy.retention.rule) == 1 && one(azurerm_storage_management_policy.retention.rule).enabled == true
+    error_message = "the retention rule must be enabled, or nothing in platform storage is ever deleted"
+  }
+  assert {
+    condition = (
+      one(azurerm_storage_management_policy.retention.rule).name == "run-output" &&
+      jsonencode(one(azurerm_storage_management_policy.retention.rule).filters[0].blob_types) == jsonencode(["blockBlob"]) &&
+      toset(one(azurerm_storage_management_policy.retention.rule).filters[0].prefix_match) == toset(["platform/ws/", "platform/content/"]) &&
+      one(azurerm_storage_management_policy.retention.rule).actions[0].base_blob[0].delete_after_days_since_modification_greater_than == 30 &&
+      one(azurerm_storage_management_policy.retention.rule).actions[0].snapshot[0].delete_after_days_since_creation_greater_than == 30
+    )
+    error_message = "the rule deletes block blobs and their snapshots under ws/ and content/ after output_days"
+  }
+}
+
+# FR-051: every read, write, and delete of platform storage, and every Key
+# Vault operation, is logged. Distinct IDs, so each setting is checked to be on
+# the resource it logs.
+run "access_logs_cover_every_storage_service_and_the_vault" {
+  # Apply against the mocks, so that the account's and the vault's IDs are known.
+  command = apply
+  override_resource {
+    target = azurerm_log_analytics_workspace.platform
+    values = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-specplan/providers/Microsoft.OperationalInsights/workspaces/log-specplan" }
+  }
+  assert {
+    condition     = toset(keys(azurerm_monitor_diagnostic_setting.storage)) == toset(["blobServices", "tableServices", "queueServices"])
+    error_message = "blobs, tables, and queues each have an access log setting"
+  }
+  assert {
+    condition = alltrue([for k, d in azurerm_monitor_diagnostic_setting.storage :
+      d.target_resource_id == "${azurerm_storage_account.platform.id}/${k}/default" &&
+      d.log_analytics_workspace_id == azurerm_log_analytics_workspace.platform.id
+    ])
+    error_message = "each storage setting is on its own service of the platform account, and goes to the platform workspace"
+  }
+  assert {
+    condition = alltrue([for d in azurerm_monitor_diagnostic_setting.storage :
+      toset([for l in d.enabled_log : l.category]) == toset(["StorageRead", "StorageWrite", "StorageDelete"])
+    ])
+    error_message = "each storage service logs reads, writes, and deletes: ${jsonencode({ for k, d in azurerm_monitor_diagnostic_setting.storage : k => [for l in d.enabled_log : l.category] })}"
+  }
+  assert {
+    condition = (
+      azurerm_monitor_diagnostic_setting.key_vault.target_resource_id == azurerm_key_vault.platform.id &&
+      azurerm_monitor_diagnostic_setting.key_vault.log_analytics_workspace_id == azurerm_log_analytics_workspace.platform.id
+    )
+    error_message = "the Key Vault access log setting must be on the platform's vault: ${azurerm_monitor_diagnostic_setting.key_vault.target_resource_id}"
+  }
+  assert {
+    condition     = jsonencode([for l in azurerm_monitor_diagnostic_setting.key_vault.enabled_log : l.category_group]) == jsonencode(["audit"])
+    error_message = "the vault logs its audit category group (every secret operation)"
+  }
+}
+
+# The API's identity: platform blobs, the records table, and sending to the
+# dispatch queues. Nothing on the vault, because the API never reads a
+# third-party credential (FR-050); nothing anywhere else.
+run "the_api_identity_has_no_key_vault_role" {
+  # Apply against the mocks, so that scopes and the identity's principal ID are known.
+  command = apply
+  assert {
+    condition = jsonencode({ for k, r in azurerm_role_assignment.api : k => "${r.role_definition_name} on ${r.scope}" }) == jsonencode({
+      blobs   = "Storage Blob Data Contributor on ${azurerm_storage_container.platform.id}"
+      queues  = "Storage Queue Data Message Sender on ${azurerm_storage_account.platform.id}"
+      records = "Storage Table Data Contributor on ${azurerm_storage_table.records.id}"
+    })
+    error_message = "the API's roles are exactly: blobs of the platform container, the records table, and sending to queues. Got ${jsonencode({ for k, r in azurerm_role_assignment.api : k => "${r.role_definition_name} on ${r.scope}" })}"
+  }
+  assert {
+    condition = !anytrue([for r in azurerm_role_assignment.api :
+      startswith(lower(r.scope), lower(azurerm_key_vault.platform.id)) || strcontains(lower(r.role_definition_name), "key vault") ||
+      contains(["owner", "contributor", "user access administrator", "role based access control administrator"], lower(r.role_definition_name))
+    ])
+    error_message = "the API's identity must hold no role on the Key Vault, and no role that could grant itself one"
+  }
+  assert {
+    condition = (
+      alltrue([for r in azurerm_role_assignment.api : r.principal_id == azurerm_user_assigned_identity.api.principal_id && r.principal_type == "ServicePrincipal"]) &&
+      length(azurerm_role_assignment.api_image_pull) == 0
+    )
+    error_message = "those roles are the API identity's, and it has no registry role without a private registry"
+  }
+  # The API is not told where the vault is either.
+  assert {
+    condition     = !contains(keys(jsondecode(output.api_settings.SPECPLAN_STORES)), "secrets")
+    error_message = "the API's settings must not name the vault"
+  }
+  # A test sees only the resources it names, so the module's source is read for
+  # the role assignments it declares: a new one (a Key Vault role for the API,
+  # say) is not in this list. The vault is role-based (the_vault_is_role_based),
+  # so there are no access policies to look for.
+  assert {
+    condition = jsonencode([for r in sort(flatten([for f in fileset(path.module, "*.tf") : [
+      for m in regexall("(?m)^[ \\t]*resource[ \\t]+\"?([A-Za-z0-9_-]+)\"?[ \\t]+\"?([A-Za-z0-9_-]+)\"?", file("${path.module}/${f}")) : "${m[0]}.${m[1]}"
+      ]])) : r if startswith(r, "azurerm_role_assignment.") || startswith(r, "azurerm_key_vault_access_policy.")]) == jsonencode([
+      "azurerm_role_assignment.api",
+      "azurerm_role_assignment.api_image_pull",
+      "azurerm_role_assignment.deployer_policy",
+      "azurerm_role_assignment.deployer_records",
+    ])
+    error_message = "the module's role assignments are not the reviewed list (the API's three roles, its image pull, and the deployer's two): review the new one, then add it here"
+  }
+}
+
+# R12: no client secret and no certificate, on any application or service
+# principal. Callers sign in as themselves; nothing holds a credential that
+# could be copied. A credential would be its own resource (or a block of the
+# application), which a test can't see unless it names it, so the module's
+# source is read for the Entra and Graph resources it declares.
+run "no_application_has_a_secret_or_certificate" {
+  command = plan
+  assert {
+    condition = jsonencode([for r in sort(flatten([for f in fileset(path.module, "*.tf") : [
+      for m in regexall("(?m)^[ \\t]*resource[ \\t]+\"?([A-Za-z0-9_-]+)\"?[ \\t]+\"?([A-Za-z0-9_-]+)\"?", file("${path.module}/${f}")) : "${m[0]}.${m[1]}"
+      ]])) : r if startswith(r, "azuread_") || startswith(r, "msgraph_")]) == jsonencode([
+      "azuread_app_role_assignment.callers",
+      "azuread_app_role_assignment.sweep",
+      "azuread_application.api",
+      "azuread_application.client",
+      "azuread_service_principal.api",
+      "azuread_service_principal.client",
+      "msgraph_update_resource.api",
+    ])
+    error_message = "the module's Entra resources are not the reviewed list. No azuread_application_password, azuread_application_certificate, azuread_service_principal_password, or federated credential may be added to the platform's applications; anything else new: review it, then add it here."
+  }
+  assert {
+    condition = (
+      length(azuread_application.api.password) == 0 &&
+      alltrue([for c in azuread_application.client : length(c.password) == 0])
+    )
+    error_message = "no application sets a password block"
+  }
+  # The one Graph write sets the identifier URI and the pre-authorized clients,
+  # and no credential (passwordCredentials, keyCredentials).
+  assert {
+    condition     = jsonencode(sort(keys(local.api_settings))) == jsonencode(["api", "identifierUris"]) && jsonencode(keys(local.api_settings.api)) == jsonencode(["preAuthorizedApplications"])
+    error_message = "the Graph write on the API application sets only identifierUris and api.preAuthorizedApplications"
+  }
+  assert {
+    condition     = length(fileset(path.module, "*.tf.json")) == 0 && length(fileset(path.module, "*.tofu")) == 0 && length(fileset(path.module, "*.tofu.json")) == 0
+    error_message = "the module has no configuration outside its *.tf files, where the lists above look"
+  }
+}
+
+# R33: the budget is optional; when it is configured it is created, for the
+# platform's subscription, and it alerts.
+run "no_budget_by_default" {
+  command = plan
+  assert {
+    condition     = length(azurerm_consumption_budget_subscription.platform) == 0 && output.budget == null
+    error_message = "no budget unless one is configured"
+  }
+}
+
+run "a_configured_budget_is_created_and_alerts" {
+  command = plan
+  variables {
+    budget = { monthly_amount = 50, alert_emails = ["ops@example.com"] }
+  }
+  assert {
+    condition     = length(azurerm_consumption_budget_subscription.platform) == 1
+    error_message = "a configured budget must be created"
+  }
+  assert {
+    condition = (
+      azurerm_consumption_budget_subscription.platform[0].amount == 50 &&
+      azurerm_consumption_budget_subscription.platform[0].time_grain == "Monthly" &&
+      azurerm_consumption_budget_subscription.platform[0].subscription_id == "/subscriptions/00000000-0000-0000-0000-000000000000" &&
+      azurerm_consumption_budget_subscription.platform[0].name == "specplan-monthly"
+    )
+    error_message = "a monthly budget of the configured amount, on the platform's subscription"
+  }
+  assert {
+    condition = (
+      toset([for n in azurerm_consumption_budget_subscription.platform[0].notification : "${n.operator} ${n.threshold} ${n.threshold_type}"]) == toset(["GreaterThan 80 Actual", "GreaterThan 100 Forecasted"]) &&
+      alltrue([for n in azurerm_consumption_budget_subscription.platform[0].notification : n.enabled == true && jsonencode(n.contact_emails) == jsonencode(["ops@example.com"])])
+    )
+    error_message = "it alerts the configured addresses at 80% spent and at 100% forecast, and both alerts are on"
+  }
+  assert {
+    condition     = jsonencode(output.budget) == jsonencode({ name = "specplan-monthly", monthly_amount = 50, alert_emails = ["ops@example.com"] })
+    error_message = "the budget output says what was created: ${jsonencode(output.budget)}"
+  }
+}
+
+# Images by digest (FR-054): a tag can be moved to other content after review.
+run "a_plan_api_image_by_tag_is_refused" {
+  command = plan
+  variables {
+    planapi_image = "ghcr.io/example/specplan/planapi:v1.2.3"
+  }
+  expect_failures = [var.planapi_image]
+}
+
+run "a_runner_image_by_tag_is_refused" {
+  command = plan
+  variables {
+    runner_image = "ghcr.io/example/specplan/runner:latest"
+  }
+  expect_failures = [var.runner_image]
 }

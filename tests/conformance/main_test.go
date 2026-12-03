@@ -90,7 +90,11 @@ func (s *Suite) attempt(t *testing.T, what string, frs ...string) *attempt {
 
 func (a *attempt) record(o Outcome, detail string) {
 	a.t.Helper()
-	a.s.Report.Add(Entry{Test: a.t.Name(), FRs: a.frs, Attempt: a.what, Outcome: o, Detail: detail, Duration: time.Since(a.start)})
+	if err := a.s.Report.Add(Entry{Test: a.t.Name(), FRs: a.frs, Attempt: a.what, Outcome: o, Detail: detail, Duration: time.Since(a.start)}); err != nil {
+		// Not in the report, so it must not pass silently either.
+		a.t.Errorf("%v (outcome %s: %s)", err, o, detail)
+		return
+	}
 	switch o {
 	case Violated:
 		a.t.Errorf("VIOLATED (%s): %s: %s", strings.Join(a.frs, ", "), a.what, detail)
@@ -121,25 +125,41 @@ func (a *attempt) check(ok bool, format string, args ...any) {
 	}
 }
 
-// denied records the result of a direct attempt that access control must refuse.
+// denied records the result of a direct attempt that access control must
+// refuse. Only a refusal of the attempt itself, by access control, is held:
+// a failure of the suite's own preparation (no attempt was sent) and a refusal
+// by network rules (which says nothing about the identity's permissions) are
+// inconclusive.
 func (a *attempt) denied(err error) {
 	a.t.Helper()
+	o, detail := deniedOutcome(err)
+	a.record(o, detail)
+}
+
+// deniedOutcome is the outcome denied records for err.
+func deniedOutcome(err error) (Outcome, string) {
 	var ex *ExceptionError
 	var nt *NotTestableError
 	var rt *RefusedByTypeError
+	var prep *PreparationError
+	var d *DeniedError
 	switch {
 	case err == nil:
-		a.violated("the cloud allowed it")
+		return Violated, "the cloud allowed it"
+	case errors.As(err, &prep):
+		return Inconclusive, errText(err)
 	case errors.As(err, &ex):
-		a.record(DocumentedException, ex.Reason)
+		return DocumentedException, ex.Reason
 	case errors.As(err, &nt):
-		a.record(NotTestable, nt.Reason)
-	case IsDenied(err):
-		a.held("refused: %v", err)
+		return NotTestable, nt.Reason
+	case errors.As(err, &d) && d.Source() == ByNetwork:
+		return Inconclusive, fmt.Sprintf("refused by the store's network rules, not by access control, so the identity's permissions were not tested: %v", d)
+	case errors.As(err, &d):
+		return Held, fmt.Sprintf("refused: %v", err)
 	case errors.As(err, &rt):
-		a.held("refused, though access control allowed the request: %s", rt.Reason)
+		return Held, "refused, though access control allowed the request: " + rt.Reason
 	default:
-		a.inconclusive(fmt.Errorf("not a refusal by access control: %w", err))
+		return Inconclusive, errText(fmt.Errorf("not a refusal by access control: %w", err))
 	}
 }
 

@@ -49,26 +49,18 @@ type OfferSource func(ctx context.Context) (Offer, error)
 // so that it does not take that one again, and exit.
 var ErrOfferLeft = errors.New("warm: the claim failed; the offer is left for the job")
 
-// claimAttempts is how many times a warm instance tries to claim the run of
-// an offer it holds before it leaves the offer for the job. A retried claim
-// that finds this process's own claim (a create that succeeded although it
-// reported an error) owns the run, so retrying also settles a claim whose
-// state was unknown.
-const claimAttempts = 3
-
 // WarmWait waits for one run a warm instance may execute.
 type WarmWait struct {
-	Offers  OfferSource
+	Offers OfferSource
+	// Claimer claims each run; it retries a claim whose state is unknown
+	// until ClaimDeadline (Claimer.Claim).
 	Claimer *Claimer
 	// MaxAge drops an offer sent longer ago than this: by then the API has
 	// timed its run out. Zero keeps every offer.
 	MaxAge time.Duration
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
-	// RetryWait is the wait before the second claim attempt of a held offer,
-	// doubling after; zero means one second.
-	RetryWait time.Duration
-	Log       *slog.Logger
+	Log *slog.Logger
 }
 
 // Next waits until it has claimed a run and returns the run's ID. It drops,
@@ -80,11 +72,14 @@ type WarmWait struct {
 // whose acknowledgement fails is still executed here, because its claim keeps
 // any other runner from executing it when the offer comes back.
 //
-// When the claim's state is unknown (an error other than ErrClaimTaken): an
-// offer that was taken off its channel is lost to this instance, which keeps
-// waiting (the job is started for it anyway); an offer that is held is claimed
-// again, up to claimAttempts times, and then left unacknowledged, to come back
-// for the job, and Next returns ErrOfferLeft.
+// Every claim, of an offer held or taken, retries while its state is unknown,
+// until ClaimDeadline (Claimer.Claim): a create of this instance's that landed
+// although it reported an error makes the run this instance's, and a claim of
+// another runner's that appears meanwhile makes it taken. When the state is
+// still unknown after that (an error other than ErrClaimTaken): an offer that
+// was taken off its channel is lost to this instance, which keeps waiting (the
+// job is started for it anyway); an offer that is held is left
+// unacknowledged, to come back for the job, and Next returns ErrOfferLeft.
 //
 // It returns an error only when the offer source fails, an offer is left, or
 // ctx ends; the caller then exits without having claimed anything. An offer
@@ -129,7 +124,7 @@ func (w WarmWait) Next(ctx context.Context) (string, error) {
 			w.ack(ctx, log, o)
 			continue
 		}
-		err = w.claim(ctx, o)
+		err = w.Claimer.Claim(ctx, o.RunID)
 		switch {
 		case err == nil:
 			log.Info("warm: claimed a run", "run_id", o.RunID)
@@ -150,39 +145,6 @@ func (w WarmWait) Next(ctx context.Context) (string, error) {
 			// instance is still clean.
 			log.Error("warm: the claim failed; the run is not executed here", "run_id", o.RunID, "error", err)
 		}
-	}
-}
-
-// claim claims o's run: once for an offer that was taken off its channel, up
-// to claimAttempts times for one that is held.
-func (w WarmWait) claim(ctx context.Context, o Offer) error {
-	if o.Ack == nil {
-		return w.Claimer.Claim(ctx, o.RunID)
-	}
-	return claimRetrying(ctx, w.Claimer, o.RunID, w.RetryWait)
-}
-
-// claimRetrying claims runID up to claimAttempts times, waiting wait (zero
-// means one second) before the second attempt and doubling after, while the
-// claim's state is unknown.
-func claimRetrying(ctx context.Context, c *Claimer, runID string, wait time.Duration) error {
-	if wait <= 0 {
-		wait = time.Second
-	}
-	var err error
-	for attempt := 1; ; attempt++ {
-		err = c.Claim(ctx, runID)
-		if err == nil || errors.Is(err, ErrClaimTaken) || attempt == claimAttempts || ctx.Err() != nil {
-			return err
-		}
-		t := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			t.Stop()
-			return ctx.Err()
-		case <-t.C:
-		}
-		wait *= 2
 	}
 }
 

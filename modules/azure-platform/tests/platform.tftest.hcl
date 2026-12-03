@@ -188,7 +188,7 @@ run "service_cap_reaches_the_api" {
   }
 }
 
-# --- Image mirror (T117) --------------------------------------------------------
+# --- Image mirror (FR-054) ----------------------------------------------------
 
 run "public_images_by_default" {
   command = plan

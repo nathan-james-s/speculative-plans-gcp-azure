@@ -78,7 +78,8 @@ run "no_credentials_no_secret_access" {
 }
 
 # Output chunks only: create (never replace or delete), and only names under
-# ws/<workspace>/runs/<run>/out/ of the platform bucket.
+# ws/<workspace>/runs/<run>/out/ of the platform bucket, <run> being one path
+# segment. The whole condition is compared, so widening any part of it fails.
 run "runner_output_is_create_only_and_conditioned" {
   command = apply
   assert {
@@ -91,8 +92,8 @@ run "runner_output_is_create_only_and_conditioned" {
   }
   assert {
     condition = (one(google_storage_bucket_iam_member.runner_create_output.condition).expression ==
-    "resource.name.startsWith(\"projects/_/buckets/platform-bucket/objects/ws/ws-a/runs/\") && resource.name.extract(\"projects/_/buckets/platform-bucket/objects/ws/ws-a/runs/{run}/out/\") != \"\"")
-    error_message = "the condition anchors this workspace's runs and requires an out/ segment after a run ID: ${one(google_storage_bucket_iam_member.runner_create_output.condition).expression}"
+    "resource.name.startsWith(\"projects/_/buckets/platform-bucket/objects/ws/ws-a/runs/\") && resource.name.extract(\"projects/_/buckets/platform-bucket/objects/ws/ws-a/runs/{run}/out/\") != \"\" && resource.name.extract(\"projects/_/buckets/platform-bucket/objects/ws/ws-a/runs/{run}/out/\") == resource.name.extract(\"projects/_/buckets/platform-bucket/objects/ws/ws-a/runs/{run}/\")")
+    error_message = "the condition anchors this workspace's runs and requires out/ straight after one run segment: ${one(google_storage_bucket_iam_member.runner_create_output.condition).expression}"
   }
   assert {
     condition     = one(google_storage_bucket_iam_member.runner_create_output.condition).title == "ws-a-output-chunks-only"

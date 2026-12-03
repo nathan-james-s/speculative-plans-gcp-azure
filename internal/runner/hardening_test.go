@@ -121,6 +121,14 @@ func TestCredentialMappingRefusesCloudAuthVariables(t *testing.T) {
 				t.Fatalf("outcome = %+v, want failed", got)
 			}
 			for _, c := range f.proc.commands() {
+				// The static tier (static.go) runs before any credential is
+				// loaded, with none in its environment.
+				if isStatic(c) {
+					if envValue(c.Env, name) != "" {
+						t.Fatalf("the static tier's %s had %s set", sub(c), name)
+					}
+					continue
+				}
 				if sub(c) == "init" || sub(c) == "plan" {
 					t.Fatalf("%s ran although the credential mapping is refused", sub(c))
 				}

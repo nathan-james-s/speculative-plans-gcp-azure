@@ -1,5 +1,6 @@
-# Release (FR-004, FR-054): on a version tag, test the tagged commit, then build,
-# scan, attest, and sign both images, and only then tag them and publish the CLI.
+# Release (FR-004, FR-054): on a version tag, run every check ci.yml runs on the
+# tagged commit (the verify jobs), then build, scan, attest, and sign both
+# images, and only then tag them and publish the CLI.
 #
 # Order matters. Each image is pushed by digest only, with no tag, and scanned by
 # that digest; a critical vulnerability fails the job before the image is attested,
@@ -47,17 +48,107 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
       - name: Install OpenTofu, Terragrunt, conftest, and gitleaks (checked against versions.env)
         run: make ci-tools
+      # The generate test plans with a real provider from a mirror, as a runner
+      # does; each package is checked against images/runner/providers.lock.hcl.
+      - name: Provider mirror for the tests (checked against providers.lock.hcl)
+        run: make provider-mirror PROVIDER_MIRROR="$RUNNER_TEMP/provider-mirror"
       - run: go build ./...
-      # A missing tool fails the test instead of skipping it.
-      - name: Tests, with the real tools required
+      # The same checks as ci.yml's go job: a missing tool or provider mirror
+      # fails the test instead of skipping it.
+      - name: Tests, with the real tools and the provider mirror required
         env:
           SPECPLAN_REQUIRE_TOOLS: "1"
-        run: go test -race ./...
+          SPECPLAN_REQUIRE_PROVIDER_MIRROR: "1"
+        run: SPECPLAN_PROVIDER_MIRROR="$RUNNER_TEMP/provider-mirror" go test -race ./...
+      - run: make lint
       - name: Known vulnerabilities in dependencies
         run: make vulncheck
+      - name: Generated code is up to date
+        run: make generate && git diff --exit-code -- internal/api/gen
+
+  # The rest of ci.yml's checks, on the tagged commit: nothing is released that
+  # CI would have refused.
+  verify-root:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Untrusted tools never run as root, tested as root
+        run: make test-root
+
+  verify-images:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the Plan API image
+        run: make image-planapi
+      - name: Build the runner image and plan inside it
+        run: sh images/runner/smoke.sh
+
+  verify-infrastructure:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load pinned versions
+        run: grep -v '^#' versions.env >> "$GITHUB_ENV"
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ${{ env.OPENTOFU_VERSION }}
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - run: tofu fmt -check -recursive deploy modules examples
+      - run: terraform fmt -check -recursive deploy modules examples
+      - name: Validate every root with both tools
+        run: make tf-validate
+      - name: Offline Terraform tests with both tools (mocked providers)
+        run: make tf-test
+
+  verify-policy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load pinned versions
+        run: grep -v '^#' versions.env >> "$GITHUB_ENV"
+      - name: Install conftest (checked against versions.env)
+        run: make ci-tools CI_TOOLS=conftest
+      - name: Policy tests
+        run: conftest verify --policy policies/plan
+
+  verify-workflows:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load pinned versions
+        run: grep -v '^#' versions.env >> "$GITHUB_ENV"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Lint the GitHub Actions workflows
+        run: go run "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"
 
   images:
-    needs: verify
+    needs: [verify, verify-root, verify-images, verify-infrastructure, verify-policy, verify-workflows]
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -152,7 +243,7 @@ jobs:
 
   release:
     # Only after both images passed the scan and are signed.
-    needs: [verify, images]
+    needs: [verify, verify-root, verify-images, verify-infrastructure, verify-policy, verify-workflows, images]
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the GitHub release

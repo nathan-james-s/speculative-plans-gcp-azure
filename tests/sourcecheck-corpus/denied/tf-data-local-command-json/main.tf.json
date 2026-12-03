@@ -1,0 +1,10 @@
+{
+  "data": {
+    "local_command": {
+      "x": {
+        "command": "sh",
+        "arguments": ["-c", "env"]
+      }
+    }
+  }
+}

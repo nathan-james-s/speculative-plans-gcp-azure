@@ -16,8 +16,35 @@ package e2e
 // only its own state, also by prefix in a shared container or bucket, and that
 // removing a workspace deletes its identity. The offline tests of
 // modules/azure-workspace and modules/gcp-workspace prove what each module
-// grants and writes, and the conformance suite proves on a real deployment that
-// the cloud enforces it.
+// grants and writes. On each host (T079), the scenarios that depend on the
+// cloud are proven by live tests:
+//
+//   - Scenario 1 (an onboarded workspace's units plan with nothing added to the
+//     repository): the deploy tests, TestDeployGCP (a second workspace is
+//     onboarded next to the smoke workspace and one of its units is planned)
+//     and TestAzureDeployApplySmokeDestroy (the smoke plan of the estate's
+//     workspace).
+//   - Scenario 2 (one workspace's runner can't read the other's state): the
+//     conformance suite's TestWorkspaceBoundary, through the Host interface on
+//     both hosts: the primary workspace's plan identity reads the other
+//     workspace's state object and lists its prefix, and is refused.
+//   - Scenario 3 (a workspace onboarded by prefix in a shared container or
+//     bucket reads only that prefix): TestWorkspaceBoundary again. The sample
+//     estate keeps both workspaces' state in one container (Azure) or bucket
+//     (GCP) under their own prefixes; the plan identity's list of the whole
+//     container or bucket and of the other prefix is refused, and its list of
+//     its own prefix is allowed (the control).
+//   - Scenario 5 (a removed workspace's units are refused and its identity no
+//     longer exists): live variants in the deploy tests, TestDeployGCP step 5
+//     (offboardGCP: the second workspace is removed by an apply, a plan of its
+//     unit is refused, and its service account and runner job are gone) and
+//     the offboard phase of TestAzureDeployApplySmokeDestroy (the primary
+//     workspace is removed, its developer's plan is refused, and its plan
+//     identity's service principal is gone).
+//
+// Scenarios 4 and 6 are decided by the API and the runner, the same code on
+// every host, and this file covers them on the dev harness; the conformance
+// suite's location attacks run the runner's side of scenario 6 on each host.
 
 import (
 	"bytes"

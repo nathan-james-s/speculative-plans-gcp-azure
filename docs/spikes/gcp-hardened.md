@@ -1,5 +1,11 @@
 # Spike: name-based egress for Cloud Run jobs in a project with no organization
 
+This page is a dated record of an experiment run while the platform was being designed, kept
+as the evidence behind a design decision. It is for readers who want to check that evidence;
+you do not need it to deploy or operate the platform. It describes the code, names, and
+defaults of its date, which may have changed since: current behaviour is in
+[decisions.md](../decisions.md) and the deployment guides.
+
 Date: 2026-11-21. Project: the organization-less test project used for the earlier GCP
 spikes, region `us-central1`. Tools: OpenTofu 1.13.9, `hashicorp/google` 7.46.2, the runner
 image built from the branch (its `bash`, `git`, and `getent` were the probes), and the
@@ -131,10 +137,11 @@ IAM only (a secret to its workspace's plan identity, the record store to the API
   issuers (`accounts.google.com`, and `token.actions.githubusercontent.com` when GitHub
   callers are trusted) are its own list on the proxy; it may not use the runners' names, nor
   runners its.
-- **Platform storage: bucket IP filtering**, on by default on the hardened profile
-  (`hardened.restrict_platform_storage`), limited to the runner and API subnets and
-  `hardened.storage_allowed_cidrs`. The deployer needs `roles/storage.admin` besides Owner;
-  the preflight refuses the plan otherwise. Turning it off keeps the egress proxy.
+- **Platform storage: bucket IP filtering**, an opt-in on the hardened profile
+  (`hardened.restrict_platform_storage`, off by default), limited to the runner and API
+  subnets and `hardened.storage_allowed_cidrs`. With it on, the deployer needs
+  `roles/storage.admin` besides Owner, and the preflight refuses the plan otherwise. Left
+  off, the hardened profile still has the egress proxy.
 - **Secret Manager and Firestore** stay limited by IAM only: a documented gap of the GCP
   hardened profile, which only VPC Service Controls (an organization) closes.
 - **Google APIs stay on the private path** on both profiles, so the minimal profile's

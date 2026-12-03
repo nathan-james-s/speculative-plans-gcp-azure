@@ -7,9 +7,16 @@
 #
 # Set up once, in the repository's Actions variables (no secrets):
 #   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID
-#       an Entra application with a federated credential for this workflow
-#       (repo:<owner>/<repo>:ref:refs/heads/main), Reader on the subscription,
-#       and owner of the platform's three applications (or Application.Read.All)
+#       an Entra application with a federated credential for this workflow,
+#       Reader on the subscription, and the Microsoft Graph application
+#       permission Application.Read.All with admin consent. Owning the
+#       platform's applications is not enough: without a Graph permission an
+#       application's own token is refused even on the objects it owns.
+#       The credential's subject must be the one GitHub issues for the
+#       repository: repo:<owner>/<repo>:ref:refs/heads/main, or, where GitHub
+#       adds the numeric IDs,
+#       repo:<owner>@<owner id>/<repo>@<repository id>:ref:refs/heads/main.
+#       A failed sign-in names the subject it was given.
 #   SPECPLAN_AZURE_RESOURCE_GROUP   the platform's resource group (output resource_group_name)
 #   SPECPLAN_AZURE_APP_IDS          client IDs of the API, CLI, and agent applications, comma-separated
 # The job is skipped until they are set.

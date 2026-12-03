@@ -505,3 +505,34 @@ func TestStreamGivesUpAfterMaxReconnects(t *testing.T) {
 		t.Errorf("stderr:\n%s", ta.err.String())
 	}
 }
+
+// --fast reaches the run request, and is off unless asked for.
+func TestPlanFastFlagReachesTheRunRequest(t *testing.T) {
+	repo := makeRepo(t, sampleRepo)
+	unit := filepath.Join(repo, "live", "app")
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"plan", "--workspace", "w", unit}, false},
+		{[]string{"plan", "--fast", "--workspace", "w", unit}, true},
+		{[]string{"plan", "--workspace", "w", unit, "--fast"}, true}, // flags may follow the directory
+		{[]string{"plan", "--fast=false", "--workspace", "w", unit}, false},
+	} {
+		f, srv := newFakeAPI(t)
+		f.runs = []*fakeRun{planRun("run-1", "w", "live/app", 0)}
+		ta := newTestApp(t, srv.URL)
+		if code := ta.run(tc.args...); code != ExitNoChanges {
+			t.Fatalf("iac %v: exit %d\n%s", tc.args[:len(tc.args)-1], code, ta.err.String())
+		}
+		if f.runReq == nil || f.runReq.Fast == nil {
+			t.Fatalf("iac %v: the run request has no fast field: %+v", tc.args, f.runReq)
+		}
+		if *f.runReq.Fast != tc.want {
+			t.Errorf("iac %v: the run request says fast=%v, want %v", tc.args, *f.runReq.Fast, tc.want)
+		}
+		if op := f.runReq.Operation; op != "plan" {
+			t.Errorf("operation %q", op)
+		}
+	}
+}

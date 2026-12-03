@@ -19,6 +19,7 @@ import (
 	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/model"
 	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/redact"
 	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/sourcecheck"
+	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/sourcecheck/rules"
 )
 
 // maxErrorText caps tool error text in output, after redaction.
@@ -77,6 +78,9 @@ type pipeline struct {
 	// targets are the dependency targets of the planned units and of every
 	// dependency block in the bundle, by bundle-relative directory.
 	targets map[string]*depTarget
+	// depInputs are, by unit, the inputs that may set its variables from
+	// dependency outputs, as the source check worked them out (sensitive.go).
+	depInputs map[string][]rules.DependencyInput
 }
 
 // stop ends the pipeline early with an outcome. It is not an error: the outcome is
@@ -238,17 +242,27 @@ func (p *pipeline) run(ctx context.Context) model.RunOutcome {
 	if s := gate("dependencies", func() *stop { return p.checkDependencies(toolCtx, units, rendered) }); s != nil {
 		return finish(s)
 	}
-	// Step 5: credentials.
-	var credEnv map[string]string
-	if s := gate("credentials", func() (s *stop) {
-		credEnv, s = p.loadCredentials(toolCtx, units)
-		return s
-	}); s != nil {
+	// The static tier: each unit's checks that can't depend on a secret, with
+	// their errors shown in full, before any credential is loaded or any
+	// state is in reach (static.go).
+	if s := gate("static_check", func() *stop { return p.staticCheck(toolCtx, units) }); s != nil {
 		return finish(s)
 	}
-	// Step 6: units with no state, and which dependencies are read from state.
-	if s := gate("state", func() *stop { return p.prepareUnits(toolCtx, units, credEnv) }); s != nil {
-		return finish(s)
+	// Units that failed their static check are not planned; when none is
+	// left, nothing secret is loaded at all.
+	if anyToPlan(units) {
+		// Step 5: credentials.
+		var credEnv map[string]string
+		if s := gate("credentials", func() (s *stop) {
+			credEnv, s = p.loadCredentials(toolCtx, units)
+			return s
+		}); s != nil {
+			return finish(s)
+		}
+		// Step 6: units with no state, and which dependencies are read from state.
+		if s := gate("state", func() *stop { return p.prepareUnits(toolCtx, units, credEnv) }); s != nil {
+			return finish(s)
+		}
 	}
 	// Steps 7 to 11.
 	switch p.req.Operation {
@@ -265,6 +279,16 @@ func (p *pipeline) run(ctx context.Context) model.RunOutcome {
 		return outcome
 	}
 	return finish(failed("This runner does not support the operation."))
+}
+
+// anyToPlan reports whether any unit passed its static check.
+func anyToPlan(units []*unitRun) bool {
+	for _, u := range units {
+		if u.static == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // logGate writes the one log line for a gate. s is nil when the gate passed.
@@ -413,6 +437,15 @@ func (p *pipeline) sourceCheck() *stop {
 	if !res.OK() {
 		return denied(apierr.CheckSourcePolicy, findingsMessage(res.Findings))
 	}
+	// Which variable each Terragrunt input sets from which dependency outputs,
+	// for the rule on sensitive outputs (sensitive.go). Read now, while the
+	// bundle holds only what was submitted.
+	inputs, err := sourcecheck.DependencyInputs(p.root)
+	if err != nil {
+		p.log.Error("mapping dependency inputs", "error", err)
+		return denied(apierr.CheckSourcePolicy, "The source check could not complete, so the bundle is denied.")
+	}
+	p.depInputs = inputs
 	return nil
 }
 

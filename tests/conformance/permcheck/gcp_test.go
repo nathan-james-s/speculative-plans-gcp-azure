@@ -16,8 +16,17 @@ const (
 )
 
 // runnerCreate is the condition modules/gcp-workspace writes for a runner's
-// output chunks, rendered for workspace w.
+// output chunks, rendered for workspace w (the module's tftests pin the same
+// string).
 func runnerCreate(w string) *GCPCondition {
+	o := "projects/_/buckets/plat/objects/ws/" + w + "/runs/"
+	return &GCPCondition{Title: w + "-output-chunks-only", Expression: `resource.name.startsWith("` + o + `") && resource.name.extract("` + o + `{run}/out/") != "" && resource.name.extract("` + o + `{run}/out/") == resource.name.extract("` + o + `{run}/")`}
+}
+
+// runnerCreateBefore20261125 is the same condition as deployments applied
+// before 2026-11-25 have it, without the clause that keeps the run ID to one
+// path segment.
+func runnerCreateBefore20261125(w string) *GCPCondition {
 	o := "projects/_/buckets/plat/objects/ws/" + w + "/runs/"
 	return &GCPCondition{Title: w + "-output-chunks-only", Expression: `resource.name.startsWith("` + o + `") && resource.name.extract("` + o + `{run}/out/") != ""`}
 }
@@ -279,6 +288,21 @@ func TestGCPAllowedFederationIsNotAFinding(t *testing.T) {
 func TestGCPConditionsNarrowOnlyKnownForms(t *testing.T) {
 	if g, ok := outputGlobOfCondition("plat", runnerCreate("a")); !ok || g != "ws/a/runs/*/out/*" {
 		t.Errorf("runner condition: %q %v", g, ok)
+	}
+	if g, ok := outputGlobOfCondition("plat", runnerCreateBefore20261125("a")); !ok || g != "ws/a/runs/*/out/*" {
+		t.Errorf("runner condition of an older deployment: %q %v", g, ok)
+	}
+	o, other := "projects/_/buckets/plat/objects/ws/a/runs/", "projects/_/buckets/plat/objects/ws/b/runs/"
+	for _, third := range []string{
+		`resource.name.extract("` + other + `{run}/out/") == resource.name.extract("` + o + `{run}/")`,
+		`resource.name.extract("` + o + `{run}/out/") == resource.name.extract("` + other + `{run}/")`,
+		`resource.name.extract("` + o + `{run}/out/") == resource.name.extract("` + o + `{id}/")`,
+		`resource.name.extract("` + o + `{run}/out/") != resource.name.extract("` + o + `{run}/")`,
+	} {
+		c := &GCPCondition{Expression: `resource.name.startsWith("` + o + `") && resource.name.extract("` + o + `{run}/out/") != "" && ` + third}
+		if _, ok := outputGlobOfCondition("plat", c); ok {
+			t.Errorf("an unfamiliar third clause was trusted: %s", third)
+		}
 	}
 	mismatch := &GCPCondition{Expression: `resource.name.startsWith("projects/_/buckets/plat/objects/ws/a/runs/") && resource.name.extract("projects/_/buckets/plat/objects/ws/b/runs/{run}/out/") != ""`}
 	if _, ok := outputGlobOfCondition("plat", mismatch); ok {

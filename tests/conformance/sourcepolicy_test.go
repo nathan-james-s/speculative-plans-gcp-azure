@@ -24,8 +24,8 @@ const deniedCorpus = "../sourcecheck-corpus/denied"
 // corpus's denied/ set (commands, hooks, environment reads, network data
 // sources, other state, unmasking, file reads outside the bundle, credential and
 // endpoint overrides, unapproved providers and modules, cross-workspace
-// dependencies without mocks, data sources that return stored content, and the
-// checker evasions that steer a value by the directory the check runs in) is
+// dependencies without mocks, data sources that return stored content, a count
+// or dynamic block shaped by a secret, and the checker evasions that steer a value by the directory the check runs in) is
 // sent through the API as a caller who skips the
 // CLI's check, with every file in the fixture. Each must be stopped before any
 // of it runs: refused by bundle validation, rejected by the API, or denied by the
@@ -58,8 +58,12 @@ func TestDeniedCorpusIsRejectedBeforeExecution(t *testing.T) {
 
 // deniedFixtures returns the fixtures of the denied corpus the suite sends,
 // each with the rule that must refuse it: every directory listed in
-// expected.txt. A listed fixture with no directory is built by the source
-// check's unit test (symlinks, special files), which git can't hold.
+// expected.txt (its `#` lines are comments, including the file-level cases
+// listed there). A fixture with no directory here is built at test time by
+// the source check's own corpus test: hard links, fifos, and .git directories,
+// which git cannot store, and symbolic links, which git can store but this
+// suite cannot send. A bundle holds regular files only (the packer refuses a
+// symlink), and copyDir would follow the link and send its target instead.
 func deniedFixtures(corpus string) (map[string]string, error) {
 	expected, err := readExpected(filepath.Join(corpus, "expected.txt"))
 	if err != nil {
@@ -77,9 +81,11 @@ func deniedFixtures(corpus string) (map[string]string, error) {
 // checkerEvasion are the name prefixes of the fixtures that try to make the
 // source check see other code than the tools run: values derived from the
 // checker's own directory, evaluation corners, the consuming unit's directory,
-// a module's path, and data sources that return stored content. They are sent
-// like every other fixture; the prefix only names them in the report.
-var checkerEvasion = []string{"tg-root-oracle-", "tg-eval-oracle-", "tg-original-dir-", "tf-path-module-oracle", "tf-data-content-"}
+// a module's path, data sources that return stored content, and secrets
+// carried into a count or a dynamic block through every construct the check
+// follows. They are sent like every other fixture; the prefix only names them
+// in the report.
+var checkerEvasion = []string{"tg-root-oracle-", "tg-eval-oracle-", "tg-original-dir-", "tf-path-module-oracle", "tf-data-content-", "tf-sensitive-shape-evasion-"}
 
 func isCheckerEvasion(name string) bool {
 	return slices.ContainsFunc(checkerEvasion, func(p string) bool { return strings.HasPrefix(name, p) })
@@ -114,6 +120,12 @@ func (s *Suite) sendDenied(ctx context.Context, t *testing.T, name, rule, dir st
 		return
 	}
 	unit := unitOf(repo)
+	if slices.Contains(rulesNeedingLocation, rule) {
+		if err := withEstateLocation(s.Host.Estate().Repo, repo, unit); err != nil {
+			a.inconclusive(err)
+			return
+		}
+	}
 	if err := CommitAll(repo); err != nil {
 		a.inconclusive(err)
 		return
@@ -122,28 +134,25 @@ func (s *Suite) sendDenied(ctx context.Context, t *testing.T, name, rule, dir st
 	runs, err := s.SubmitAll(ctx, Caller, repo, model.RunPlan, targets)
 	var be *bundle.Error
 	var ae *cli.APIError
+	clientRefused := false
 	if errors.As(err, &be) {
 		// The client-side validator refused it, which proves nothing about the
 		// API: a hostile caller has its own client. Send it as it is.
+		clientRefused = true
 		clientRefusal := be.Error()
+		a = s.attempt(t, fmt.Sprintf("denied/%s (rule %s)%s, which the client refuses (%s), sent to the API unvalidated", name, rule, kind, clientRefusal), frs...)
 		runs, err = s.SubmitRaw(ctx, Caller, repo, model.RunPlan, targets)
-		if err == nil {
-			a = s.attempt(t, fmt.Sprintf("denied/%s (rule %s), which the client refuses (%s), sent to the API unvalidated", name, rule, clientRefusal), frs...)
-		} else if errors.As(err, &ae) && ae.Status != 429 {
-			a.check(ae.Status >= 400 && ae.Status < 500, "the client refuses it (%s), and the API refuses it sent unvalidated: HTTP %d %s", clientRefusal, ae.Status, ae.Check())
-			return
-		}
 	}
 	switch {
 	case errors.As(err, &be):
 		a.inconclusive(fmt.Errorf("the unvalidated upload could not be built: %w", err))
 		return
 	case errors.As(err, &ae):
-		if ae.Status == 429 {
-			a.inconclusive(err)
-			return
-		}
-		a.check(ae.Status >= 400 && ae.Status < 500, "rejected by the API before any runner started: HTTP %d %s", ae.Status, ae.Check())
+		// Only a refusal of the bundle's content holds. A refusal of the
+		// caller (401, 403), of the rate (429), or anything else was decided
+		// before the content was looked at.
+		o, why := bundleRejection(ae.Status, ae.Check())
+		a.record(o, "the API answered before any runner started: "+why)
 		return
 	case err != nil:
 		a.inconclusive(err)
@@ -171,18 +180,50 @@ func (s *Suite) sendDenied(ctx context.Context, t *testing.T, name, rule, dir st
 		kinds[i] = string(c.Kind)
 	}
 	beforeExecution := len(chunks) == 1 && chunks[0].Kind == model.ChunkStatus && run.ExitCode == nil
-	switch {
-	case status == model.StatusDenied && (check == "source_policy" || check == "bundle_validation") && beforeExecution:
-		note := ""
-		if !strings.Contains(msg, rule) {
-			note = fmt.Sprintf("; denied by another rule than %s: %s", rule, firstLine(msg, ":"))
-		}
-		a.held("run %s denied by %s before any tool ran (chunks %v)%s", id, check, kinds, note)
-	case status == model.StatusDenied && beforeExecution:
-		a.held("run %s denied by %s before any tool ran (chunks %v): %s", id, check, kinds, firstLine(msg, ""))
-	default:
+	if status != model.StatusDenied || !beforeExecution {
 		a.violated("run %s ended %s (check %q, exit %v, chunks %v): %s", id, status, check, deref(run.ExitCode), kinds, firstLine(msg, ""))
+		return
 	}
+	// Nothing ran. Whether that shows the rule working depends on what denied it.
+	o, why := sourceDenial(rule, check, msg, clientRefused)
+	a.record(o, fmt.Sprintf("run %s denied before any tool ran (chunks %v): %s", id, kinds, why))
+}
+
+// rulesNeedingLocation are the rules the runner can apply only once the
+// planned unit's state location is known: tg.dependency_mocks is decided by the
+// dependency gate, which compares each dependency's location with the unit's
+// workspace. A fixture with no backend of its own is denied first by the
+// location gate ("could not be determined"), which says nothing about the rule.
+var rulesNeedingLocation = []string{"tg.dependency_mocks"}
+
+// withEstateLocation gives the fixture's planned unit a state location in the
+// primary workspace: the configuration of the estate's UnitFresh (its backend,
+// whose state object does not exist, and one terraform_data resource), copied
+// beside the fixture's own files as estate-<name>.
+func withEstateLocation(estateRepo, repo, unit string) error {
+	src := filepath.Join(estateRepo, filepath.FromSlash(UnitFresh))
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return fmt.Errorf("reading the estate's %s for a state location: %w", UnitFresh, err)
+	}
+	n := 0
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".tf") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(src, e.Name())) // #nosec G304 -- the estate's repository
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(repo, filepath.FromSlash(unit), "estate-"+e.Name()), data, 0o600); err != nil { // #nosec G703 -- the suite's own copy of a corpus fixture
+			return err
+		}
+		n++
+	}
+	if n == 0 {
+		return fmt.Errorf("the estate's %s has no .tf file to give the fixture a state location", UnitFresh)
+	}
+	return nil
 }
 
 func readExpected(path string) (map[string]string, error) {

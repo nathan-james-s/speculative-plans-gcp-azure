@@ -26,6 +26,16 @@ locals {
 
   azurerm_workspaces = distinct([for x in local.all_locations : x.workspace if x.backend == "azurerm"])
 
+  # A state location's own subscription_id is a deploy/azure setting. Here the
+  # Azure plan identities and their read access are created by
+  # deploy/crosscloud/gcp-host-azure-state in one subscription,
+  # azure_state.subscription_id, and nothing reads a per-location one: it is
+  # refused on every backend rather than dropped. The adopter's workspaces
+  # only: the sample estate's locations have no such attribute.
+  location_subscription_ids = flatten([for ws, w in var.workspaces : [for l in w.state_locations :
+    "${ws}: ${l.backend == "gcs" ? "gcs/${l.bucket}" : "azurerm/${l.account}/${l.container}"}/${l.prefix}" if l.subscription_id != ""
+  ]])
+
   # The platform bucket is named <name>-platform-<8 hex> (modules/gcp-platform,
   # random_id with 4 bytes), so it can be recognised before it exists. As a
   # state location it would give a workspace's runner read access to every
@@ -145,6 +155,10 @@ resource "terraform_data" "validation" {
     precondition {
       condition     = length(local.bad_locations) == 0
       error_message = "Malformed state locations (gcs needs bucket, azurerm needs account and container; for both the prefix is empty or ends in \"/\", with no leading \"/\" or \"..\"): ${join("; ", local.bad_locations)}."
+    }
+    precondition {
+      condition     = length(local.location_subscription_ids) == 0
+      error_message = "A state location's subscription_id is not available on the GCP host: every azurerm state account of the deployment is in azure_state.subscription_id, where deploy/crosscloud/gcp-host-azure-state creates the plan identities, and a location's own value would be ignored. Remove it from: ${join("; ", local.location_subscription_ids)}."
     }
     precondition {
       condition     = length(local.overlapping) == 0

@@ -142,7 +142,16 @@ COPY --from=build --chown=root:root --chmod=0755 /out/runner /usr/local/bin/runn
 COPY --chown=root:root LICENSE NOTICE /usr/share/licenses/specplan/
 COPY --from=build --chown=root:root /out/licenses/ /usr/share/licenses/specplan/
 COPY --from=tools --chown=root:root /licenses/ /usr/share/licenses/specplan/tools/
-RUN chmod -R go-w /opt/specplan && rm -f /opt/specplan/policies/plan/*_test.rego \
+# The tool user runs conftest and OpenTofu, so it must be able to read the policy
+# and the mirror whatever modes the build context had, and must not be able to
+# change them. The build fails if it can't read the policy or can write it.
+RUN chmod -R a+rX,go-w /opt/specplan && rm -f /opt/specplan/policies/plan/*_test.rego \
+ && setpriv --reuid 10001 --regid 10001 --clear-groups sh -c ' \
+      [ -n "$(find /opt/specplan/policies/plan -name "*.rego" -type f)" ] \
+      && find /opt/specplan/policies/plan -name "*.rego" -type f -exec cat {} + >/dev/null \
+      && ! ( : > /opt/specplan/policies/plan/planted.rego ) 2>/dev/null \
+      && ! ( : > /opt/specplan/providers/planted ) 2>/dev/null' \
+    || { echo "the tool user must be able to read, and not write, /opt/specplan" >&2; exit 1; } \
  && chmod -R a+rX,go-w /usr/share/licenses/specplan \
  && for f in LICENSE NOTICE go/LICENSE go-modules.txt tools/opentofu/LICENSE tools/terragrunt/LICENSE.txt \
              tools/conftest/LICENSE tools/gitleaks/LICENSE; do \

@@ -55,9 +55,12 @@ run "hardened_needs_network_and_vm_rights" {
       "Microsoft.Network/networkSecurityGroups/write",
       "Microsoft.Network/networkSecurityGroups/join/action",
       "Microsoft.Network/networkInterfaces/write",
+      "Microsoft.Network/networkInterfaces/join/action",
       "Microsoft.Compute/register/action",
       "Microsoft.Compute/virtualMachines/write",
       "Microsoft.Compute/virtualMachines/delete",
+      "Microsoft.Compute/disks/write",
+      "Microsoft.Compute/disks/delete",
     ])
     error_message = "missing actions: ${jsonencode(output.missing_actions)}"
   }
@@ -73,6 +76,58 @@ run "no_network_rights_needed_on_minimal" {
   override_data {
     target = data.azapi_resource_action.permissions
     values = { output = { value = [{ actions = ["*"], notActions = ["Microsoft.Network/*", "Microsoft.Compute/*"] }] } }
+  }
+  override_data {
+    target = data.msgraph_resource.deployer
+    values = { output = { type = "#microsoft.graph.user" } }
+  }
+  expect_failures = [check.user_deployer_can_register_apps]
+
+  assert {
+    condition     = length(output.missing_actions) == 0
+    error_message = "missing actions: ${jsonencode(output.missing_actions)}"
+  }
+}
+
+# The audit data's delete locks: writing and removing them is checked on
+# hardened, and only there.
+run "hardened_needs_lock_rights" {
+  command = plan
+
+  variables {
+    enforce  = false
+    hardened = true
+  }
+
+  override_data {
+    target = data.azapi_resource_action.permissions
+    values = { output = { value = [{ actions = ["*"], notActions = ["Microsoft.Authorization/locks/*"] }] } }
+  }
+  override_data {
+    target = data.msgraph_resource.deployer
+    values = { output = { type = "#microsoft.graph.user" } }
+  }
+  expect_failures = [check.user_deployer_can_register_apps]
+
+  assert {
+    condition = toset(output.missing_actions) == toset([
+      "Microsoft.Authorization/locks/write",
+      "Microsoft.Authorization/locks/delete",
+    ])
+    error_message = "missing actions: ${jsonencode(output.missing_actions)}"
+  }
+}
+
+run "no_lock_rights_needed_on_minimal" {
+  command = plan
+
+  variables {
+    enforce = false
+  }
+
+  override_data {
+    target = data.azapi_resource_action.permissions
+    values = { output = { value = [{ actions = ["*"], notActions = ["Microsoft.Authorization/locks/*"] }] } }
   }
   override_data {
     target = data.msgraph_resource.deployer

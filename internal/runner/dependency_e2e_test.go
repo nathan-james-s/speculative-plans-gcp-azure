@@ -9,6 +9,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -47,11 +50,13 @@ var depRefs = struct{ network, api, other, base model.StateRef }{
 // baseValue is the output in base's state.
 const baseValue = "base-from-state-19cd"
 
-// recordingStates is DevStates that records every ref it is asked about.
+// recordingStates is DevStates that records every ref it is asked about, and
+// the bytes of every state it handed out to be copied.
 type recordingStates struct {
 	DevStates
-	mu   sync.Mutex
-	asks []model.StateRef
+	mu    sync.Mutex
+	asks  []model.StateRef
+	reads map[model.StateRef][]byte
 }
 
 func (r *recordingStates) note(ref model.StateRef) {
@@ -67,7 +72,27 @@ func (r *recordingStates) StateExists(ctx context.Context, ref model.StateRef) (
 
 func (r *recordingStates) Read(ctx context.Context, ref model.StateRef) ([]byte, error) {
 	r.note(ref)
-	return r.DevStates.Read(ctx, ref)
+	data, err := r.DevStates.Read(ctx, ref)
+	if err == nil {
+		r.mu.Lock()
+		if r.reads == nil {
+			r.reads = map[model.StateRef][]byte{}
+		}
+		r.reads[ref] = bytes.Clone(data)
+		r.mu.Unlock()
+	}
+	return data, err
+}
+
+// copied returns the bytes of every state the runner read to copy, by ref.
+func (r *recordingStates) copied() map[model.StateRef][]byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := map[model.StateRef][]byte{}
+	for k, v := range r.reads {
+		out[k] = v
+	}
+	return out
 }
 
 func (r *recordingStates) asked() []model.StateRef {
@@ -160,6 +185,199 @@ type depRun struct {
 	work    string
 	states  *recordingStates
 	log     string
+	// tofu is every OpenTofu process of the run, whoever started it.
+	tofu []tofuCall
+	// stateCopies is what the run's state directory held when the run ended,
+	// by file name: the copies the tools planned on.
+	stateCopies map[string][]byte
+}
+
+// tofuCall is one OpenTofu process: where it started, its arguments, and the
+// two environment settings that change what an argument list means.
+type tofuCall struct {
+	dir      string
+	args     []string
+	initArgs []string // TF_CLI_ARGS_init
+	tfInput  string   // TF_INPUT
+}
+
+func (c tofuCall) String() string {
+	return fmt.Sprintf("tofu %s (in %s, TF_CLI_ARGS_init=%q, TF_INPUT=%q)", strings.Join(c.args, " "), c.dir, strings.Join(c.initArgs, " "), c.tfInput)
+}
+
+// recordingTofu writes an OpenTofu executable that records every start (its
+// directory, TF_CLI_ARGS_init, TF_INPUT, and arguments, in a file of its own
+// under dir) and then runs tofu. The runner starts it, and so does Terragrunt,
+// which the runner gives the same executable: this is how the tests see the
+// OpenTofu commands Terragrunt starts by itself to read a dependency's outputs.
+func recordingTofu(t *testing.T, tofu string) (path, dir string) {
+	t.Helper()
+	bin := t.TempDir()
+	dir = t.TempDir()
+	path = filepath.Join(bin, "tofu")
+	script := `#!/bin/sh
+f=$(mktemp ` + shellQuote(dir) + `/call.XXXXXX) || exit 97
+{ pwd -P; printf '%s\n' "${TF_CLI_ARGS_init:-}" "${TF_INPUT:-}" "$*"; } > "$f" || exit 97
+exec ` + shellQuote(tofu) + ` "$@"
+`
+	must(t, os.WriteFile(path, []byte(script), 0o755)) // #nosec G306 -- a test executable
+	return path, dir
+}
+
+// tofuCalls reads what recordingTofu recorded.
+func tofuCalls(t *testing.T, dir string) []tofuCall {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(dir, "call.*"))
+	must(t, err)
+	var out []tofuCall
+	for _, m := range matches {
+		data, err := os.ReadFile(m) // #nosec G304 -- test file
+		must(t, err)
+		lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+		if len(lines) != 4 {
+			t.Fatalf("malformed record of an OpenTofu start: %q", data)
+		}
+		out = append(out, tofuCall{dir: lines[0], initArgs: strings.Fields(lines[1]), tfInput: lines[2], args: strings.Fields(lines[3])})
+	}
+	return out
+}
+
+// checkTofuCalls fails unless every OpenTofu process of a run, including the
+// ones Terragrunt started by itself, is a subcommand that can't write state,
+// and every one that could take a state lock or prompt had both turned off.
+func checkTofuCalls(t *testing.T, calls []tofuCall) {
+	t.Helper()
+	for _, c := range calls {
+		if len(c.args) == 0 {
+			t.Errorf("OpenTofu started with no subcommand: %s", c)
+			continue
+		}
+		for _, a := range append(append([]string{}, c.args...), c.initArgs...) {
+			if strings.HasPrefix(a, "-lock=") && a != "-lock=false" || strings.HasPrefix(a, "-lock-timeout") {
+				t.Errorf("locking argument %q: %s", a, c)
+			}
+		}
+		sub := c.args[0]
+		effective := c.args
+		switch sub {
+		case "init":
+			// TF_CLI_ARGS_init is added to init's own arguments by OpenTofu.
+			effective = append(append([]string{}, c.args...), c.initArgs...)
+		case "plan":
+		case "show", "providers", "output", "validate", "version", "-version", "--version":
+			// Read-only, and they take no lock. validate is the static
+			// tier's (static.go): it reads no state at all.
+			continue
+		default:
+			// apply, destroy, refresh, import, state, taint, force-unlock,
+			// workspace, ...: nothing that can write state may ever start.
+			t.Errorf("OpenTofu was started for %q, which the runner never runs: %s", sub, c)
+			continue
+		}
+		if !slices.Contains(effective, "-lock=false") {
+			t.Errorf("%s without -lock=false in effect: %s", sub, c)
+		}
+		if !slices.Contains(effective, "-input=false") && c.tfInput != "0" && c.tfInput != "false" {
+			t.Errorf("%s could prompt: neither -input=false nor TF_INPUT=0 is in effect: %s", sub, c)
+		}
+	}
+}
+
+// sealedState runs each tool process with the run's state directory, and the
+// state copies in it, read-only. That is where the runner puts the state the
+// tools plan on (unitPaths): a tool that takes a state lock (a lock file
+// beside the state, removed again before the tool exits) or writes state
+// fails, and its plan with it, instead of leaving no trace. The runner itself
+// writes there only between tools, so the directory is opened again after
+// each one. It has no effect for root, which ignores file modes.
+type sealedState struct {
+	inner ProcRunner
+	dir   string
+	mu    sync.Mutex
+	n     int // tool processes running now
+}
+
+func (s *sealedState) set(dirMode, fileMode os.FileMode) {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return // not created yet
+	}
+	for _, e := range entries {
+		_ = os.Chmod(filepath.Join(s.dir, e.Name()), fileMode)
+	}
+	_ = os.Chmod(s.dir, dirMode) // #nosec G302 -- a test directory
+}
+
+func (s *sealedState) Run(ctx context.Context, c Cmd) (ProcResult, error) {
+	s.mu.Lock()
+	if s.n++; s.n == 1 {
+		s.set(0o555, 0o444)
+	}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		if s.n--; s.n == 0 {
+			s.set(0o755, 0o600)
+		}
+		s.mu.Unlock()
+	}()
+	return s.inner.Run(ctx, c)
+}
+
+// checkStateCopies fails unless the run's state directory holds nothing but
+// the copies the runner made, each with exactly the bytes it was copied from:
+// no tool changed a state it planned on, wrote a state for a unit that has
+// none, or left a lock or backup file.
+func checkStateCopies(t *testing.T, copies map[string][]byte, read map[model.StateRef][]byte) {
+	t.Helper()
+	for name, data := range copies {
+		if !stateCopyName.MatchString(name) {
+			t.Errorf("the run's state directory holds %s, which is not a state copy the runner made (a lock, a backup, or a tool's own file)", name)
+			continue
+		}
+		known := false
+		for _, src := range read {
+			known = known || bytes.Equal(data, src)
+		}
+		if !known {
+			t.Errorf("%s in the run's state directory is not the bytes of any state the runner copied: a tool wrote state", name)
+		}
+	}
+}
+
+var stateCopyName = regexp.MustCompile(`^unit-[0-9]{4}\.tfstate$`)
+
+// readDir returns the content of every entry of dir by name; a directory or
+// any other non-regular entry has nil content.
+func readDir(t *testing.T, dir string) map[string][]byte {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	must(t, err)
+	out := map[string][]byte{}
+	for _, e := range entries {
+		out[e.Name()] = nil
+		if e.Type().IsRegular() {
+			data, err := os.ReadFile(filepath.Join(dir, e.Name())) // #nosec G304 -- test temp dir
+			must(t, err)
+			out[e.Name()] = data
+		}
+	}
+	return out
+}
+
+// hasCopyOf reports whether the tools had a copy of ref's state, with exactly
+// the bytes of the state the runner read.
+func (r depRun) hasCopyOf(ref model.StateRef) bool {
+	src, ok := r.states.copied()[ref]
+	if !ok {
+		return false
+	}
+	for _, data := range r.stateCopies {
+		if bytes.Equal(data, src) {
+			return true
+		}
+	}
+	return false
 }
 
 func runDeps(t *testing.T, files map[string]string, units []string) depRun {
@@ -190,6 +408,10 @@ func runDepsTofu(t *testing.T, files map[string]string, units []string, checker 
 	states := newDepStates(t)
 	before := snapshotDir(t, states.Dir)
 	work := t.TempDir()
+	// Every OpenTofu process is recorded, and every tool runs with the state
+	// the tools plan on read-only.
+	tofu, calls := recordingTofu(t, tofu)
+	proc = &sealedState{inner: proc, dir: filepath.Join(work, "state")}
 	var logs bytes.Buffer
 	got, err := Run(ctx, Config{
 		Workspace: testWS, RunID: testRunID,
@@ -207,9 +429,15 @@ func runDepsTofu(t *testing.T, files map[string]string, units []string, checker 
 	}
 	f := &fixture{t: t, blobs: blobs}
 	f.assertStatusLast(got)
+	// The states the runner reads from are not what the tools use: the runner
+	// plans on copies under <work>/state. Both must be untouched.
 	if after := snapshotDir(t, states.Dir); after != before {
 		t.Error("a state the runner read from was changed")
 	}
+	copies := readDir(t, filepath.Join(work, "state"))
+	checkStateCopies(t, copies, states.copied())
+	started := tofuCalls(t, calls)
+	checkTofuCalls(t, started)
 	// Whatever happened, no state outside the workspace was ever asked about.
 	for _, ref := range states.asked() {
 		if !strings.HasPrefix(ref.Key, "payments-dev/") {
@@ -228,7 +456,7 @@ func runDepsTofu(t *testing.T, files map[string]string, units []string, checker 
 	if _, err := os.Stat(filepath.Join(work, "bundle", "other", "core", ".terragrunt-cache")); err == nil {
 		t.Error("Terragrunt read the other workspace's unit")
 	}
-	return depRun{outcome: got, f: f, work: work, states: states, log: logs.String()}
+	return depRun{outcome: got, f: f, work: work, states: states, log: logs.String(), tofu: started, stateCopies: copies}
 }
 
 // snapshotDir returns every file's path and content under dir, as one string.
@@ -302,8 +530,37 @@ inputs = { subnet_id = dependency.network.outputs.subnet_id }
 	if !strings.Contains(strings.Join(keys, ","), "payments-dev/network") {
 		t.Errorf("states asked: %v", keys)
 	}
-	// Reading the outputs went through init with -lock=false and never wrote:
-	// the copy the dependency was planned from is unchanged.
+	// Terragrunt read the outputs itself: it started OpenTofu in the
+	// dependency's directory for init and output, which the runner's own
+	// command lines never show. runDeps has checked each of those processes
+	// (no subcommand that writes state, -lock=false in effect on every init),
+	// and that the copy of the dependency's state they read is unchanged, with
+	// no lock or other file beside it. Here: those processes did run, and the
+	// copy they read exists.
+	inDep := map[string]int{}
+	for _, c := range r.tofu {
+		if strings.Contains(c.dir, filepath.Join("bundle", "live", "network")) {
+			inDep[c.args[0]]++
+			if c.args[0] == "init" && !slices.Contains(c.initArgs, "-lock=false") && !slices.Contains(c.args, "-lock=false") {
+				t.Errorf("the dependency was initialised with locking on: %s", c)
+			}
+		}
+	}
+	if inDep["init"] == 0 || inDep["output"] == 0 {
+		t.Errorf("OpenTofu commands in the dependency: %v, want init and output (all commands: %v)", inDep, r.tofu)
+	}
+	if !r.hasCopyOf(depRefs.network) {
+		t.Errorf("the run's state directory has no unchanged copy of the dependency's state: %v", keysOf(r.stateCopies))
+	}
+}
+
+func keysOf(m map[string][]byte) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // The same with mock outputs set: real state still wins.

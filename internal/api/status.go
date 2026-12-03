@@ -57,20 +57,41 @@ func (s *Server) runStatus(ctx context.Context, id string) (model.RunStatus, err
 	return run.Status, err
 }
 
-// visibleRun returns a run only to its requester or an admin (FR-020). Anyone else
-// gets the same not-found answer as for a run that doesn't exist.
+// visibleRun is the only way a route or a remote tool reads a run by its ID. It
+// returns the run only when the caller sees it (authz.Caller.SeesRun: an admin,
+// or the requester while assigned to the run's workspace, FR-020). Anyone else
+// gets the same not-found answer as for a run that doesn't exist, which the
+// middleware (or, for a tool, toolProblem) audits as a refusal.
 func (s *Server) visibleRun(ctx context.Context, c authz.Caller, id string) (model.Run, error) {
 	run, ver, err := s.loadRun(ctx, id)
 	if errors.Is(err, iface.ErrNotFound) {
-		return run, notFound("Run " + fmt.Sprintf("%.40q", id))
+		return run, runNotFound(id)
 	}
 	if err != nil {
 		return run, err
 	}
-	if run.Requester.Principal != c.Principal && !c.Admin {
-		return model.Run{}, notFound("Run " + fmt.Sprintf("%.40q", id))
+	if !c.SeesRun(run) {
+		return model.Run{}, runNotFound(id)
 	}
 	return s.refresh(ctx, run, ver)
+}
+
+// runNotFound is the answer for a run that does not exist or that the caller
+// does not see: the two are indistinguishable.
+func runNotFound(id string) *apierr.Problem {
+	return notFound("Run " + fmt.Sprintf("%.40q", id))
+}
+
+// stillSeesRun re-reads the caller's assignments and reports whether it still
+// sees run. An open event stream calls it every AccessRecheck, so removing a
+// caller from a workspace also ends a stream it already has open there. An
+// error is reported as such; the stream treats it as not seeing (fail closed).
+func (s *Server) stillSeesRun(ctx context.Context, c authz.Caller, run model.Run) (authz.Caller, bool, error) {
+	fresh, err := s.authorizer.Load(ctx, c.Identity)
+	if err != nil {
+		return c, false, err
+	}
+	return fresh, fresh.SeesRun(run), nil
 }
 
 // refresh applies what the runner has written since the record was last updated.

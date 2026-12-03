@@ -2,7 +2,11 @@ include versions.env
 export
 
 OPENAPI := specs/001-speculative-plan-platform/contracts/plan-api.openapi.yaml
-REGISTRY ?= ghcr.io/nathan-james-s/speculative-plans-gcp-azure
+# The registry path `make images` tags the images with: set it to your own
+# (make images REGISTRY=<registry>/<path> TAG=<tag>). The default, localhost/specplan,
+# names no one's registry, so an image built without it can't be pushed anywhere
+# by mistake.
+REGISTRY ?= localhost/specplan
 TAG ?= dev
 # Every Terraform root: the deployment roots, and the sample estates' roots and
 # units (each is planned or applied on its own).
@@ -20,6 +24,13 @@ build:
 # missing mirror fails that test instead of skipping it.
 PROVIDER_MIRROR ?= $(CURDIR)/bin/provider-mirror
 MIRROR_PROVIDERS := random
+# null and time: tests/e2e/unmarked_test.go pins that OpenTofu does not mark what
+# their data source and time_static copy from a sensitive argument.
+MIRROR_PROVIDERS += null time
+# The mirror also holds the test-only providers of images/runner/test-providers.hcl
+# (never in the runner image): hashicorp/tfcoremock, with which the generate test
+# imports a resource whose settable attribute is sensitive.
+TEST_MIRROR_PROVIDERS := tfcoremock
 
 test: provider-mirror
 	SPECPLAN_PROVIDER_MIRROR=$(PROVIDER_MIRROR) SPECPLAN_REQUIRE_PROVIDER_MIRROR=1 go test ./...
@@ -27,19 +38,29 @@ test: provider-mirror
 .PHONY: provider-mirror
 provider-mirror:
 	sh images/runner/mirror.sh $(PROVIDER_MIRROR) $(MIRROR_PROVIDERS)
+	PROVIDERS=$(CURDIR)/images/runner/test-providers.hcl sh images/runner/mirror.sh $(PROVIDER_MIRROR) $(TEST_MIRROR_PROVIDERS)
 
-# Runs the test that the runner starts untrusted tools as the tool user, never as
-# root, in a root container (it skips anywhere else): the Go image from
-# versions.env, the repository mounted read-only. It fails unless the test ran and
-# passed.
+# Runs the tests of internal/runner that need root, in a root container (they
+# skip anywhere else): the Go image from versions.env, the repository mounted
+# read-only. They show that the runner, running as root as it does in its image,
+# starts every tool (Terragrunt and OpenTofu, the secret scanner, conftest) as
+# the tool user, never as root. It fails unless every test in ROOT_TESTS ran and
+# passed. internal/runner's TestMakeTestRootRunsEveryRootOnlyTest fails when a
+# root-only test of that package is missing from ROOT_TESTS.
+ROOT_TESTS := TestUntrustedToolsNeverRunAsRoot TestScannerRunsAsToolUserAsRoot TestPolicyRunsAsToolUserAsRoot
 .PHONY: test-root
 test-root:
-	@out=$$(docker run --rm --user 0:0 -v "$(CURDIR):/src:ro" -w /src \
+	@pattern="^($$(echo $(ROOT_TESTS) | tr ' ' '|'))\$$"; \
+	out=$$(docker run --rm --user 0:0 -v "$(CURDIR):/src:ro" -w /src \
 		-e GOCACHE=/tmp/go-build -e GOMODCACHE=/tmp/go-mod -e GOFLAGS=-mod=readonly -e SPECPLAN_REQUIRE_TOOLS=1 \
-		$(RUNNER_GO_IMAGE) go test -count=1 -v -run '^TestUntrustedToolsNeverRunAsRoot$$' ./internal/runner/ 2>&1); \
-	code=$$?; printf '%s\n' "$$out"; \
-	[ "$$code" -eq 0 ] && printf '%s\n' "$$out" | grep -q -- '--- PASS: TestUntrustedToolsNeverRunAsRoot' || \
-		{ echo "test-root: TestUntrustedToolsNeverRunAsRoot did not run and pass as root" >&2; exit 1; }
+		$(RUNNER_GO_IMAGE) go test -count=1 -v -run "$$pattern" ./internal/runner/ 2>&1); \
+	code=$$?; printf '%s\n' "$$out"; fail=0; \
+	[ "$$code" -eq 0 ] || { echo "test-root: go test exited $$code" >&2; fail=1; }; \
+	for t in $(ROOT_TESTS); do \
+		printf '%s\n' "$$out" | grep -q -- "^--- PASS: $$t " || \
+			{ echo "test-root: $$t did not run and pass as root" >&2; fail=1; }; \
+	done; \
+	exit $$fail
 
 lint:
 	go vet ./...
@@ -48,9 +69,12 @@ lint:
 vulncheck:
 	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
+# Formats what CI checks: every Go package (golangci-lint's gofmt runs on ./...,
+# tests/ and examples/ included) and the HCL of deploy, modules, and examples
+# (ci.yml's `tofu fmt -check -recursive deploy modules examples`).
 fmt:
-	gofmt -w cmd internal
-	@if [ -n "$(TF_ROOTS)" ]; then tofu fmt -recursive deploy modules; fi
+	gofmt -w cmd internal tests examples
+	@if [ -n "$(TF_ROOTS)" ]; then tofu fmt -recursive deploy modules examples; fi
 
 # Regenerates the API types from the frozen contract.
 generate:

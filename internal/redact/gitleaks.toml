@@ -23,6 +23,17 @@ keywords = [
   "token", "connection_string", "connection-string", "connectionstring", "sas",
 ]
 
+# Configuration generation replaces each sensitive attribute with a bare reference
+# to an input variable, such as `admin_password = var.vm_admin_password`. That is
+# an expression, not a value: OpenTofu renders every string value in quotes, so a
+# value can never take this unquoted form. Without this the rule above takes the
+# variable's name for a secret and the reference becomes the placeholder. A
+# quoted "var.…" is still reported.
+[[rules.allowlists]]
+description = "a bare reference to an input variable"
+regexTarget = "match"
+regexes = ['''(?i)(?:=|:|=>|->)\s*var\.[a-z_][a-z0-9_-]*$''']
+
 [[allowlists]]
 description = "the redaction placeholder"
 regexes = ['''\[REDACTED\]''']

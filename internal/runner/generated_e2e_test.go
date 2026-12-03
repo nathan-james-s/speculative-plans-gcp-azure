@@ -319,8 +319,13 @@ func TestDependencyGeneratedCodeIsDeniedBeforeOpenTofuRealTools(t *testing.T) {
 	rec := &recordingProc{inner: OSProc{}}
 	r := runDepsWith(t, chainBundle("output \"leak\" {\n  value = nonsensitive(\"x\")\n}\n"), []string{"live/api"}, recordOnlyCheck, rec)
 	t.Logf("denial: %+v", r.outcome.Denial)
-	r.wantDenied(t, apierr.CheckSourcePolicy, `the outputs of dependency "live/base"`, "OpenTofu was not started there",
-		"live/base/.terragrunt-cache/", "/extra.tf:", rules.TFNonsensitive)
+	// Terragrunt prepared the dependency with the workspace's credentials in
+	// reach, so the findings are withheld (failure.go): the denial names the
+	// dependency, not the file or the rule.
+	r.wantDenied(t, apierr.CheckSourcePolicy, `the outputs of dependency "live/base"`, "OpenTofu was not started there", "findings are withheld")
+	if strings.Contains(r.outcome.Denial.Message, rules.TFNonsensitive) || strings.Contains(r.outcome.Denial.Message, "extra.tf") {
+		t.Errorf("the denial shows a finding: %s", r.outcome.Denial.Message)
+	}
 	for _, d := range []string{"live/base", "live/network", "live/api"} {
 		if hasTerraformDir(t, filepath.Join(r.work, "bundle", filepath.FromSlash(d))) {
 			t.Errorf("OpenTofu initialised %s", d)
@@ -346,8 +351,9 @@ func TestDependencyChainPlansRealTools(t *testing.T) {
 	if txt := r.text("live/api"); !strings.Contains(txt, realSubnet) {
 		t.Errorf("the plan does not use the dependency's real output:\n%s", txt)
 	}
-	if n := preparations(rec); n != 3 {
-		t.Errorf("%d preparations, want 3", n)
+	// And once for its static check (static.go), with outputs skipped.
+	if n := preparations(rec); n != 4 {
+		t.Errorf("%d preparations, want 4", n)
 	}
 }
 
@@ -466,8 +472,12 @@ func TestDependencyGeneratedBackendIsDeniedBeforeOpenTofuRealTools(t *testing.T)
 	rec := &recordingProc{inner: OSProc{}}
 	r := runDepsTofu(t, generatedBackendBundle(`, credentials = "/tmp/k.json"`), []string{"live/api"}, recordOnlyCheck, rec, tofu, missedLocator{})
 	t.Logf("denial: %+v", r.outcome.Denial)
-	r.wantDenied(t, apierr.CheckSourcePolicy, `the outputs of dependency "live/network"`, "OpenTofu was not started there",
-		"live/network/.terragrunt-cache/", "/backend.tf:", "credentials")
+	// Prepared with the workspace's credentials in reach: the findings are
+	// withheld (failure.go).
+	r.wantDenied(t, apierr.CheckSourcePolicy, `the outputs of dependency "live/network"`, "OpenTofu was not started there", "findings are withheld")
+	if strings.Contains(r.outcome.Denial.Message, "backend.tf") {
+		t.Errorf("the denial shows a finding: %s", r.outcome.Denial.Message)
+	}
 	if cmds, _ := tempStartsSaved(t, saved); len(cmds) != 0 {
 		t.Errorf("OpenTofu started in a temporary output directory: %v", cmds)
 	}

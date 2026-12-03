@@ -18,11 +18,13 @@ locals {
 
   state_accounts = toset([for l in local.local_azurerm_locations : l.account])
 
+  # A read scope is a subscription (its GUID, or its path) or a resource group:
+  # var.config's validation refuses anything else.
   read_scopes = [for s in var.config.read_scopes :
-    can(regex("^[0-9a-fA-F-]{36}$", s)) ? "/subscriptions/${lower(s)}" : s
+    can(regex("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$", s)) ? "/subscriptions/${lower(s)}" : s
   ]
 
-  # Shared containers (T075): each workspace may own one prefix of a container,
+  # Shared containers: each workspace may own one prefix of a container,
   # and the ABAC condition on its state role keeps it inside that prefix. Two
   # locations overlap when they are in the same container and one prefix starts
   # with the other (an empty prefix is the whole container); an overlap would let
@@ -80,7 +82,7 @@ resource "azurerm_storage_queue" "dispatch" {
 # Receive and delete its own dispatch messages (Message Processor), and let the
 # job's scaler, which uses the same identity, read the queue's properties
 # (Reader: with Message Processor alone the scaler gets 403 and never starts an
-# execution, spike T040). Both on this one queue only.
+# execution: docs/spikes/azure-job-scaler.md). Both on this one queue only.
 resource "azurerm_role_assignment" "dispatch" {
   for_each             = toset(["Storage Queue Data Message Processor", "Storage Queue Data Reader"])
   scope                = azurerm_storage_queue.dispatch.id
@@ -233,7 +235,7 @@ module "state_read" {
 # blobs/write), no write, no delete, so no lock and no state write (R18,
 # Principle I). A location with a prefix adds an ABAC condition: blob reads
 # under the prefix, and lists only with a request prefix under it (`tofu init`
-# lists blobs, spike T042).
+# lists blobs: docs/spikes/azure-readonly-plan.md).
 resource "azurerm_role_assignment" "state" {
   for_each = { for l in local.local_azurerm_locations : "${l.account}/${l.container}/${l.prefix}" => l }
 

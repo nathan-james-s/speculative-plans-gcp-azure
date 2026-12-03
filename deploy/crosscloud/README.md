@@ -91,9 +91,28 @@ until this root is applied with inputs that no longer name it.
   IV).
 - Extra read permissions pass the same allowlist as the host roots and the permission drift
   check.
-- Everything is tagged or labelled `app = specplan`; destroy removes everything the root
-  created. Google keeps a deleted workload identity pool's ID for 30 days; `deploy/azure`
+- Everything that can carry a tag or label is tagged `app = specplan` (see "Tags and
+  labels" below); destroy removes everything the root created. Google keeps a deleted workload identity pool's ID for 30 days; `deploy/azure`
   derives the pool ID from its random suffix, so a new deployment uses a new ID.
+
+## Tags and labels
+
+Each root sets `app = specplan` and `managed-by = terraform` itself, over any value its
+`tags` or `labels` variable gives for those two keys, and its tests assert them on every
+resource type that can carry them.
+
+- **`azure-host-gcp-state`** (`labels`): the Entra application, whose tags are plain
+  strings, so each label is written `key=value`. These types cannot carry labels and are
+  not labelled: the workload identity pool and its provider, the service accounts, custom
+  roles, managed folders, IAM members (service account, bucket, managed folder, project),
+  project services, and the application's role assignments. The application's service
+  principal is not tagged either: Entra reads a service principal's tags as switches for
+  how it is shown and used, and the root sets none. `random_uuid`, `time_sleep` and
+  `terraform_data` create nothing in the cloud.
+- **`gcp-host-azure-state`** (`tags`): the resource group and each managed identity, which
+  also carries `workspace = <workspace>`. These types cannot carry tags and are not
+  tagged: federated identity credentials, role assignments, and role definitions.
+  `time_sleep` and `terraform_data` create nothing in the cloud.
 
 The spikes behind these choices: [azure-to-gcp.md](../../docs/spikes/azure-to-gcp.md) and
 [gcp-to-azure.md](../../docs/spikes/gcp-to-azure.md).

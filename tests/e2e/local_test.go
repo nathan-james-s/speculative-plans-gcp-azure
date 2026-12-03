@@ -14,6 +14,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -103,6 +104,7 @@ type recordingStates struct {
 	mu    sync.Mutex
 	asked []model.StateRef
 	read  []model.StateRef
+	given [][]byte
 }
 
 func (r *recordingStates) StateExists(ctx context.Context, ref model.StateRef) (bool, error) {
@@ -113,10 +115,22 @@ func (r *recordingStates) StateExists(ctx context.Context, ref model.StateRef) (
 }
 
 func (r *recordingStates) Read(ctx context.Context, ref model.StateRef) ([]byte, error) {
+	data, err := r.DevStates.Read(ctx, ref)
 	r.mu.Lock()
 	r.read = append(r.read, ref)
+	if err == nil {
+		r.given = append(r.given, slices.Clone(data))
+	}
 	r.mu.Unlock()
-	return r.DevStates.Read(ctx, ref)
+	return data, err
+}
+
+// givenStates are the state bytes the runner was given, which its state
+// copies must still hold after OpenTofu ran (stateCopyFindings).
+func (r *recordingStates) givenStates() [][]byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.given)
 }
 
 func (r *recordingStates) touched() []model.StateRef {
@@ -141,10 +155,13 @@ type devHarness struct {
 	dispatcher *memory.Dispatcher
 	states     *recordingStates
 	stateBase  string // snapshot of the state directory before any run
-	workRoot   string
-	repo       string
-	apiLog     *bytes.Buffer
-	logMu      *sync.Mutex
+	// stateLog is where the state-copy watcher in front of OpenTofu records
+	// what it sees (statecopy_test.go); empty when there is none.
+	stateLog string
+	workRoot string
+	repo     string
+	apiLog   *bytes.Buffer
+	logMu    *sync.Mutex
 
 	mu         sync.Mutex
 	dispatched map[string]time.Time // run ID -> when the runner started
@@ -161,6 +178,13 @@ type devHarness struct {
 	statePrefixes []string
 	// gate, when set (under mu), runs before each dispatched run starts.
 	gate func(workspace, runID string)
+
+	// What the harness's BeforeRemove saw of each run's directory at the end
+	// of the run, just before it was removed (inspectRunDir).
+	runDirMu       sync.Mutex
+	runDirs        int      // run directories seen
+	runDirCopies   int      // state copies in them
+	runDirProblems []string // a state copy changed, or a file beside them
 }
 
 type lockedWriter struct {
@@ -247,12 +271,19 @@ func newDevHarnessWith(t *testing.T, apiOpt func(*config.API, *api.Options), opt
 			_, err := iface.GetJSON(ctx, host.Records, iface.KindWorkspace, name, &w)
 			return w, err
 		},
-		Settings: settings,
-		WorkRoot: h.workRoot,
-		Log:      log,
+		Settings:     settings,
+		WorkRoot:     h.workRoot,
+		BeforeRemove: h.inspectRunDir,
+		Log:          log,
 	}
 	for _, o := range opts {
 		o(harness)
+	}
+	// OpenTofu runs through the state-copy watcher: the runner plans on a copy
+	// of the state in the run's directory, which is gone when the run ends.
+	if harness.WorkRoot != "" {
+		h.stateLog = filepath.Join(t.TempDir(), "state-copies")
+		harness.Settings.Tools.Tofu = watchStateCopies(t, harness.Settings.Tools.Tofu, harness.WorkRoot, h.stateLog, t.TempDir())
 	}
 	close(ready)
 	// Every runner execution ends before the test's directories go.
@@ -562,15 +593,77 @@ func (h *devHarness) checkInvariants(outputs ...cliResult) {
 	if snapshot(t, h.states.Dir) != h.stateBase {
 		t.Error("a run wrote to state")
 	}
+	// The copies OpenTofu actually planned on: unchanged, and never locked.
+	if h.stateLog != "" {
+		observed, problems := stateCopyFindings(h.stateLog, h.states.givenStates())
+		for _, p := range problems {
+			t.Errorf("a run wrote to or locked its state: %s", p)
+		}
+		if len(h.states.givenStates()) > 0 && observed == 0 {
+			t.Error("the runner was given state, but no state copy was seen after OpenTofu ran, so a write to it could not be detected")
+		}
+	}
 	for _, ref := range h.states.touched() {
 		if !slices.ContainsFunc(h.statePrefixes, func(p string) bool { return strings.HasPrefix(ref.Key, p) }) {
 			t.Errorf("a run touched state outside the workspaces it ran in (%v): %+v", h.statePrefixes, ref)
 		}
 	}
+	// The same, read from each run's own directory as the run ended, just
+	// before it was removed: the copies hold what the runner was given, with
+	// nothing beside them, after every tool of the run has finished.
+	dirs, copies, problems := h.runDirFindings()
+	for _, p := range problems {
+		t.Errorf("at the end of a run, its directory showed a write to state: %s", p)
+	}
+	if len(h.states.givenStates()) > 0 && copies == 0 {
+		t.Errorf("the runner was given state, but none of the %d run directories held a state copy at the end of its run", dirs)
+	}
 	entries, err := os.ReadDir(h.workRoot)
 	if err != nil || len(entries) != 0 {
 		t.Errorf("run directories left behind: %v %v", entries, err)
 	}
+}
+
+// inspectRunDir is the dev harness's BeforeRemove: it reads the state copies
+// in a run's directory (<run directory>/state/unit-NNNN.tfstate) once the run
+// is over and before the directory is removed. Each must be byte for byte a
+// state the runner was given, and nothing else may be beside them: a backup,
+// a lock file, or any other file is a write.
+func (h *devHarness) inspectRunDir(runID, dir string) {
+	given := h.states.givenStates()
+	var problems []string
+	copies := 0
+	entries, err := os.ReadDir(filepath.Join(dir, "state"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		problems = append(problems, fmt.Sprintf("run %s: reading its state copies: %v", runID, err))
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasPrefix(name, "unit-") || !strings.HasSuffix(name, ".tfstate") {
+			problems = append(problems, fmt.Sprintf("run %s: %s is beside the state copies", runID, name))
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "state", name)) // #nosec G304 -- the run's own directory
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("run %s: %v", runID, err))
+			continue
+		}
+		copies++
+		if !slices.ContainsFunc(given, func(g []byte) bool { return bytes.Equal(g, data) }) {
+			problems = append(problems, fmt.Sprintf("run %s: state copy %s is not a state the runner was given (%d bytes)", runID, name, len(data)))
+		}
+	}
+	h.runDirMu.Lock()
+	defer h.runDirMu.Unlock()
+	h.runDirs++
+	h.runDirCopies += copies
+	h.runDirProblems = append(h.runDirProblems, problems...)
+}
+
+func (h *devHarness) runDirFindings() (dirs, copies int, problems []string) {
+	h.runDirMu.Lock()
+	defer h.runDirMu.Unlock()
+	return h.runDirs, h.runDirCopies, slices.Clone(h.runDirProblems)
 }
 
 // Scenario 1: progress streams while the run is in progress, the redacted plan

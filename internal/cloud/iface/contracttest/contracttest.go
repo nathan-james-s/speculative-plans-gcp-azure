@@ -1,6 +1,65 @@
 // Package contracttest is the shared behaviour suite for the cloud interfaces.
 // Every implementation (memory, Azure, GCP) calls these functions from its own
 // tests, so the core can rely on identical behaviour on every host.
+//
+// # Coverage of the behaviour table
+//
+// contracts/cloud-interfaces.md lists, per interface, the behaviour every
+// implementation must meet. This suite checks every part of it that a process
+// can observe through the interface itself. The rest are properties of the
+// host's access control or of one host's transport, which an in-process suite
+// can't exercise; each is tested where it can be:
+//
+//   - RecordStore "API only: no runner identity is ever granted access": the
+//     live conformance suite attacks it with the runner identity
+//     (tests/conformance TestRunnerIsolation, read-records and write-record
+//     rows), and the permission drift check refuses any such grant
+//     (TestPermissionDriftCheck live; tests/conformance/permcheck
+//     TestEachDriftIsFound, TestAzureDriftIsCaught, TestGCPDriftIsFound).
+//   - BlobStore "a runner identity is limited to ws/<workspace>/ and the policy
+//     archive": tests/conformance TestRunnerIsolation (shared uploads, another
+//     workspace's bundle, request and chunks, listing, overwriting and deleting
+//     chunks), TestRunnerOutputAppendBlob (Azure append blobs), and
+//     TestPlanPolicyArchiveIsReadOnly (the archive is readable by name and
+//     nothing more).
+//   - SecretStore "only names assigned to the calling workspace's identity are
+//     readable": no live test reads another workspace's secret with a runner
+//     identity. It is covered by the permission drift check, which reads the
+//     deployed grants (TestPermissionDriftCheck live; permcheck
+//     TestEachDriftIsFound cases "plan identity reads an unmapped secret" and
+//     "plan identity reads the whole vault", and TestGCPDriftIsFound case
+//     "plan identity reads another workspace's secret"), by
+//     TestCallersHaveNoDirectAccess (callers can't read the secret store at
+//     all), and by the modules' plan tests
+//     (modules/azure-workspace/tests/hardening.tftest.hcl).
+//   - RunnerIdentity "same-cloud: the ambient identity; other-cloud: federation
+//     only, tokens short-lived and written just before the tools start": the
+//     hosts' unit tests (internal/cloud/azure TestPrepareAzure,
+//     TestPrepareGCPWritesURLSourcedConfig, TestGCSStateExistsThroughFederation;
+//     internal/cloud/gcp TestPrepareGCPUsesTheAmbientServiceAccount,
+//     TestPrepareAzureWritesTheFederationToken,
+//     TestPrepareAzureRefusesATokenThatWouldExpireDuringTheRun,
+//     TestAzureStateExistsThroughFederation), the runner's
+//     (internal/runner TestIdentityContextOutlivesTools,
+//     TestIdentityContextEndsAtTimeout), the live federation test
+//     (internal/cloud/azure TestGCPFederationLive), and the conformance suite's
+//     TestCrossCloudPlanIdentityIsReadOnly. RunnerIdentity below checks only
+//     StateExists.
+//   - Dispatcher "an uncertain error (timeout, cancelled request, broken
+//     connection, 5xx, 408) must not wrap ErrNotStarted", and the GCP quota
+//     retry: provoking these needs a fault in the host's own transport, so
+//     each host tests them with a fake of it (internal/cloud/azure
+//     TestDispatchNotStartedOnlyWhenCertain, TestDispatchCutOffIsNotCertain,
+//     TestDispatchWithoutATokenSendsNothing; internal/cloud/gcp
+//     TestDispatcherNotStartedOnlyWhenCertain, TestDispatcherReturnsAPIErrors,
+//     TestDispatcherRetriesQuotaRefusals,
+//     TestDispatcherGivesUpOnQuotaAfterItsBound,
+//     TestDispatcherDoesNotRetryOtherErrors,
+//     TestDispatcherStopsRetryingWhenTheRequestEnds). A cancelled context is
+//     not a host-neutral provocation: a dispatcher that is cancelled before it
+//     sends anything (Azure, while getting its token) is certain and rightly
+//     returns ErrNotStarted. Dispatcher below checks one execution per call and
+//     ErrNotStarted for the refusals that are certain on every host.
 package contracttest
 
 import (
@@ -13,6 +72,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/cloud/iface"
 	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/model"
@@ -282,6 +342,201 @@ func RecordStore(t *testing.T, newStore func(t *testing.T) iface.RecordStore) {
 		}
 		if page, err := s.Scan(ctx, "runs", "", 0); err != nil || len(page) != 0 {
 			t.Fatalf("limit 0 returned %d records, err %v", len(page), err)
+		}
+	})
+
+	t.Run("delete with a version is atomic under concurrency", func(t *testing.T) {
+		s := newStore(t)
+		v := mustPut(t, s, "runs", "race", "start")
+		var wins atomic.Int32
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				err := s.Delete(ctx, "runs", "race", iface.Precondition{IfVersion: v})
+				if err == nil {
+					wins.Add(1)
+				} else if !errors.Is(err, iface.ErrConflict) {
+					t.Errorf("unexpected error: %v", err)
+				}
+			}()
+		}
+		wg.Wait()
+		if wins.Load() != 1 {
+			t.Fatalf("%d conditional deletes won, want exactly 1", wins.Load())
+		}
+		if _, err := s.Get(ctx, "runs", "race"); !errors.Is(err, iface.ErrNotFound) {
+			t.Fatalf("after the winning delete: err = %v, want ErrNotFound", err)
+		}
+	})
+
+	// Retention reads a record, decides it has expired, and deletes it with
+	// the version it read; meanwhile the API may update the same record. Of all
+	// the writers holding one version, deleters and updaters together, exactly
+	// one wins, and the record is what that winner left: an update is never
+	// deleted by a delete that read the record before it.
+	t.Run("delete with a version never removes a concurrent update", func(t *testing.T) {
+		for round := range 10 {
+			s := newStore(t)
+			v := mustPut(t, s, "runs", "race", "start")
+			var deletes, updates atomic.Int32
+			var updated atomic.Value
+			var wg sync.WaitGroup
+			for i := range 10 {
+				wg.Add(2)
+				go func() {
+					defer wg.Done()
+					err := s.Delete(ctx, "runs", "race", iface.Precondition{IfVersion: v})
+					if err == nil {
+						deletes.Add(1)
+					} else if !errors.Is(err, iface.ErrConflict) {
+						t.Errorf("delete: unexpected error: %v", err)
+					}
+				}()
+				go func() {
+					defer wg.Done()
+					data := fmt.Sprintf("update-%d", i)
+					_, err := s.Put(ctx, "runs", "race", []byte(data), iface.Precondition{IfVersion: v})
+					if err == nil {
+						updates.Add(1)
+						updated.Store(data)
+					} else if !errors.Is(err, iface.ErrConflict) {
+						t.Errorf("update: unexpected error: %v", err)
+					}
+				}()
+			}
+			wg.Wait()
+			if n := deletes.Load() + updates.Load(); n != 1 {
+				t.Fatalf("round %d: %d deletes and %d updates won with the same version, want exactly 1 in all",
+					round, deletes.Load(), updates.Load())
+			}
+			rec, err := s.Get(ctx, "runs", "race")
+			if deletes.Load() == 1 {
+				if !errors.Is(err, iface.ErrNotFound) {
+					t.Fatalf("round %d: the delete won but the record is %q, %v", round, rec.Data, err)
+				}
+				continue
+			}
+			if err != nil || string(rec.Data) != updated.Load() {
+				t.Fatalf("round %d: the update %q won but the record is %q, %v", round, updated.Load(), rec.Data, err)
+			}
+		}
+	})
+
+	// Retention walks a kind with Scan while it deletes what it walks and the
+	// API keeps writing. Between pages this deletes the records just returned
+	// that are not stable (the cursor itself among them, on every other page),
+	// deletes one ahead that was never returned, adds records just after the
+	// cursor and behind it, and rewrites a stable record on each side; a
+	// writer also churns records throughout. Records that exist for the whole
+	// walk (the stable ones) must each be returned exactly once, and no key
+	// may be returned twice or out of order.
+	t.Run("scan has no repeats or gaps while the kind changes", func(t *testing.T) {
+		s := newStore(t)
+		var stable, churn []string
+		for i := range 15 {
+			k := fmt.Sprintf("k:%03d", i*10)
+			mustPut(t, s, "runs", k, "stable")
+			stable = append(stable, k)
+			c := fmt.Sprintf("k:%03d", i*10+5)
+			mustPut(t, s, "runs", c, "churn")
+			churn = append(churn, c)
+		}
+		isStable := func(k string) bool { return slices.Contains(stable, k) }
+
+		done := make(chan struct{})
+		var writer sync.WaitGroup
+		writer.Add(1)
+		go func() {
+			defer writer.Done()
+			for i := 0; ; i++ {
+				select {
+				case <-done:
+					return
+				default:
+				}
+				// Spread over many keys and paced, so a host's per-record
+				// write limits are not what the test measures.
+				time.Sleep(2 * time.Millisecond)
+				k := fmt.Sprintf("k:%03d.w%d", (i%15)*10, (i/15)%4)
+				if _, err := s.Put(ctx, "runs", k, []byte("writer"), iface.Precondition{}); err != nil {
+					t.Errorf("concurrent put: %v", err)
+					return
+				}
+				if err := s.Delete(ctx, "runs", k, iface.Precondition{}); err != nil {
+					t.Errorf("concurrent delete: %v", err)
+					return
+				}
+			}
+		}()
+		defer func() { close(done); writer.Wait() }()
+
+		seen := map[string]int{}
+		var order []string
+		after := ""
+		for pass := 1; ; pass++ {
+			if pass > 200 {
+				t.Fatalf("the walk does not end: %d records so far", len(order))
+			}
+			page, err := s.Scan(ctx, "runs", after, 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(page) > 3 {
+				t.Fatalf("page of %d records, limit 3", len(page))
+			}
+			if len(page) == 0 {
+				break
+			}
+			for _, r := range page {
+				seen[r.Key]++
+				order = append(order, r.Key)
+			}
+			after = page[len(page)-1].Key
+
+			for _, r := range page {
+				if !isStable(r.Key) {
+					if err := s.Delete(ctx, "runs", r.Key, iface.Precondition{}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			for _, c := range churn {
+				if c > after {
+					if err := s.Delete(ctx, "runs", c, iface.Precondition{}); err != nil {
+						t.Fatal(err)
+					}
+					break
+				}
+			}
+			if after < stable[len(stable)-1] { // past the last one, the walk could never end
+				mustPut(t, s, "runs", fmt.Sprintf("%s.a%03d", after, pass), "added")
+			}
+			mustPut(t, s, "runs", fmt.Sprintf("%s.b%03d", stable[0], pass), "added")
+			mustPut(t, s, "runs", stable[0], "stable")
+			for _, k := range stable {
+				if k > after {
+					mustPut(t, s, "runs", k, "stable")
+					break
+				}
+			}
+		}
+
+		for k, n := range seen {
+			if n > 1 {
+				t.Errorf("%s was returned %d times", k, n)
+			}
+		}
+		for _, k := range stable {
+			if seen[k] != 1 {
+				t.Errorf("%s exists throughout the walk but was returned %d times", k, seen[k])
+			}
+		}
+		for i := 1; i < len(order); i++ {
+			if order[i] <= order[i-1] {
+				t.Errorf("%s was returned after %s: not in key order", order[i], order[i-1])
+			}
 		}
 	})
 

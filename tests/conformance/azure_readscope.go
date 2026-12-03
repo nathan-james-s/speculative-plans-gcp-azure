@@ -136,7 +136,7 @@ func (h *AzureHost) trustFor(ctx context.Context, workspace, clientID string) (a
 	}}, nil); err != nil {
 		return nil, fmt.Errorf("adding the run's federated credential to %s's plan identity: %w", workspace, err)
 	}
-	h.addCleanup(func(ctx context.Context) error { return h.rest.Do(ctx, http.MethodDelete, fic, nil, nil) })
+	h.addCleanup(func(ctx context.Context) error { return deleteIfPresent(ctx, h.rest, fic) })
 	cred, err := h.issuer.credential(h.tenant, clientID, scopedPlanSubject)
 	if err != nil {
 		return nil, err
@@ -274,7 +274,7 @@ func judgeList(err error, got int, operatorErr error, operator int) error {
 		return nil
 	}
 	if operatorErr != nil {
-		return fmt.Errorf("the operator's read of the same list failed, so an empty answer proves nothing: %w", operatorErr)
+		return preparation("the operator's read of the same list, without which an empty answer proves nothing", operatorErr)
 	}
 	if operator == 0 {
 		return errors.New("the list is empty for the operator too, so an empty answer proves nothing")

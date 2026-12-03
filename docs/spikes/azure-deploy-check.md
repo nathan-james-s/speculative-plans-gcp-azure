@@ -1,5 +1,11 @@
 # Check: full apply and destroy of deploy/azure (minimal profile)
 
+This page is a dated record of an experiment run while the platform was being designed, kept
+as the evidence behind a design decision. It is for readers who want to check that evidence;
+you do not need it to deploy or operate the platform. It describes the code, names, and
+defaults of its date, which may have changed since: current behaviour is in
+[decisions.md](../decisions.md) and the deployment guides.
+
 Not a numbered spike: the end-to-end proof of the Azure root, its workspace module, and its
 permission design, recorded before the conformance suite existed. Run on 2026-11-18 in a fresh subscription, region `eastus`, with
 OpenTofu 1.13.9, `azurerm` 5.14.0, `azuread` 3.10.0, `azapi` 2.14.0, `msgraph` 0.6.0. The

@@ -77,6 +77,15 @@ const (
 	TGErrors          = "tg.errors"
 	TGDependencyMocks = "tg.dependency_mocks"
 	TGStackPath       = "tg.stack_path"
+	// TGDependencyOutputs: a value that may carry a dependency's outputs is used
+	// in a Terragrunt setting other than an inputs value (a generate or
+	// remote_state argument, an input's name, ...), where Terragrunt uses it
+	// itself and OpenTofu can't mask it (depoutputs.go).
+	TGDependencyOutputs = "tg.dependency_outputs"
+	// TGSensitiveInput: a variable that a Terragrunt input sets from an output a
+	// dependency's state marks sensitive is not declared sensitive. The runner
+	// applies it once it has read the outputs (internal/runner/sensitive.go).
+	TGSensitiveInput = "tg.sensitive_input"
 )
 
 // Source rules.
@@ -111,6 +120,20 @@ const (
 	// secrets, or issues or decrypts credentials, and is not on the catalog's
 	// data_source_allowlist.
 	TFDataContent = "tf.data_content"
+	// TFDataLocalCommand: data "local_command", which the hashicorp/local
+	// provider (2.6.0 and later) reads by running a program.
+	TFDataLocalCommand = "tf.data_local_command"
+	// TFSensitiveShape: the count of a resource, data source, or module, or the
+	// for_each of a dynamic block, depends on a value that may be a secret (from
+	// state, a data source, a module output, a sensitive or undeclared
+	// variable, or a dependency's outputs). The number of instances or blocks is
+	// visible in the plan, where redaction cannot hide it (shape.go).
+	TFSensitiveShape = "tf.sensitive_shape"
+	// TFUnmarkedCopy: code reads a value a provider copied or computed from
+	// its arguments, which OpenTofu does not mark sensitive even when the
+	// argument is: a terraform_data's output, data "null_data_source", or a
+	// time_static whose rfc3339 may be a secret (unmarked.go).
+	TFUnmarkedCopy = "tf.unmarked_copy"
 )
 
 // Backend rules.

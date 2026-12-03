@@ -6,6 +6,13 @@ conflict (SC-005; all three are in the
 [specification](../specs/001-speculative-plan-platform/spec.md#measurable-outcomes)), on a
 fresh deployment of each host with the commands the guides give.
 
+This page is a record for readers who want the evidence behind those numbers; you do not need
+it to deploy. Each section is dated and describes the deployment, code, and settings of that
+date, so a name or default may have changed since ("this branch" means the development branch
+of the time, whose code is now in the repository). The numbers are as measured and are not
+updated. Current defaults are in [decisions.md](decisions.md); the full record of each run is
+in [validation-azure.md](validation-azure.md) and [validation-gcp.md](validation-gcp.md).
+
 SC-002 reads: on a warm platform, the CLI reports the run accepted within 10 seconds of the
 command, and a single-unit plan of the sample estate finishes in under 4 minutes; with the
 optional warm runner switched on for a workspace, the runner's first line comes within 60
@@ -29,6 +36,12 @@ tested offline with the real Terragrunt and OpenTofu, and **ran on a real deploy
 host's hardened profile on 2026-11-24**, where it held, together with the check of the
 backend OpenTofu actually initialised ([Azure](#the-azure-hardened-profile-2026-11-24),
 [GCP](#gcp-host)).
+
+The latest run of each host is of 2026-11-26, on the hardened profile
+([Azure](#the-azure-hardened-profile-2026-11-26),
+[GCP](#gcp-host)). On each host one full run of the conformance
+suite had no violated and no inconclusive attempt, the deploy test ran with OpenTofu and with
+Terraform, and a real GitHub Actions job called the deployment.
 
 ## Azure host
 
@@ -228,6 +241,24 @@ and named that size and its cost. Headline results:
 | A 64 MiB bundle at 150 KiB/s | accepted (`204`) after 333 s |
 | Destroy | refused up front by the audit locks, as designed, and finished after the deploy guide's steps; a destroy after the state account was deleted planned and ran. With Agent ID it took four passes: a retry setting in the module stalled the agent identities' deletes for 30 minutes (the cause of the earlier run's leftover blueprints too). Fixed, and shown in one pass on a root with the same objects, including the upgrade path |
 
+### The Azure hardened profile, 2026-11-26
+
+One `hardened` deployment with the same opt-ins as on 2026-11-24 (the warm runner, an
+advisory policy archive, Entra Agent ID, GCS state) and the same proxy size, and beside it two
+minimal deployments made by the deploy test
+([validation-azure.md](validation-azure.md#run-of-2026-11-26-hardened-profile) has the rest).
+No product code changed during the run; the four defects it found were in the test suites.
+
+| Check | Result |
+|---|---|
+| Deploy times (not an SC-001 measurement: the images were already built and the variables written) | hardened: 136 resources in 10 min 1 s, first attempt. The deploy test on the minimal profile: with OpenTofu, estate 2 min 5 s and platform 5 min 2 s, smoke plan exit 2 in 36 s; with Terraform and Agent ID on, estate 1 min 47 s and platform 5 min 5 s, smoke plan exit 2 in 28 s |
+| The API's first start from zero | the first `GET /healthz` got no answer within the client's 120 s; the next, straight after, `200` in 23 s |
+| Conformance suite, warm runner on | **450 attempts: 448 held, 1 documented exception (the hardened service endpoints, as on 2026-11-24), 1 skipped, 0 violated, 0 inconclusive**, in one full run of 44 min 27 s. The first full run had 9 inconclusive attempts, from two defects of the suite (fixed). All 241 denied fixtures held |
+| SC-005: 200 concurrent plans with an apply of the same unit | 200 succeeded in 8 min 41 s (first run) and 8 min 58 s (second); 88 and 87 plans of `payments-dev/app` finished after the apply of that unit started; the lock was free afterwards |
+| Plans on hardened (spot samples, not SC-002's measurement) | a single unit with an uncommitted edit: exit 2 in 34.6 s; `--all` over five units: 45 s; an agent identity's plan: 28.7 s |
+| Deploy test, offboarding and leftover check | passed with both tools: the offboarded workspace's plan refused (exit 4) and its plan identity gone within a minute; nothing left against the subscription as it was before. The Terraform run with Agent ID was destroyed in one pass (platform 33 min 0 s), with no blueprint or agent identity left |
+| GitHub Actions | a real job of this repository signed in with its own OIDC token as `cloud_agent` and planned (exit 2); another workspace's unit, `generate`, a drift check of a commit the token does not name, and a token for another audience were refused (exit 4). The scheduled permission check signed in but stopped at its first Microsoft Graph read (403); it needs `Application.Read.All` with admin consent |
+
 ## GCP host
 
 Measured on 2026-11-22 (UTC) on a fresh `minimal` deployment of `deploy/gcp` with the sample
@@ -245,7 +276,23 @@ configuration. The rest of that run (the quickstart's sections, the conformance 
 | SC-002, the runner's first line with the warm runner on | within 60 s | 3.0 to 7.8 s in all 14 samples on a later deployment (12 spaced 0 s to 10.5 min apart, three of them after 10.5 minutes idle, and two started together), all served by the warm instance; see [below](#sc-002-the-warm-runner). 3.7 to 7.8 s in 6 more samples on a deployment of 2026-11-23 ([validation-gcp.md](validation-gcp.md#the-warm-runner)), and 3.4 to 6.1 s in 6 on the hardened profile on 2026-11-24 ([validation-gcp.md](validation-gcp.md#the-warm-runner-on-the-hardened-profile)). Without it: 66 to 86 s after the command | yes |
 | SC-005, 200 concurrent plans across workspaces | zero lock conflicts, no effect on a concurrent apply | 200 of 200 succeeded in 4 min 57 s on a later deployment, 100 of them plans of the unit the concurrent apply was applying, some in flight while it ran; no plan took or waited for a lock; the apply succeeded and the lock was free afterwards ([below](#sc-005-200-concurrent-plans-1)) | yes |
 
-The hardened profile with the warm runner on 2026-11-24, the last live run of the GCP host
+The hardened profile on 2026-11-26, the last live run of the GCP host: one `hardened`
+deployment with the sample estate, its warm runner at the default size (1 vCPU and 1 GiB), and
+an advisory policy archive, and beside it four minimal deployments made by the deploy test
+([validation-gcp.md](validation-gcp.md#run-of-2026-11-26) has the rest). It was the first live
+run of the runner's tightened create condition, which held.
+
+| Check | Result |
+|---|---|
+| Deploy times (not an SC-001 measurement: the images were already built and the variables written) | hardened: 109 resources in 4 min 53 s, first attempt. The deploy test on the minimal profile: estate and platform 4 min 14 s to 4 min 37 s with OpenTofu, 4 min 15 s with Terraform; smoke plan exit 2 after 56 s to 1 min 36 s. Each destroy took 1 h 11 min to 1 h 24 min, almost all of it waiting for Cloud Run to release the runner network |
+| Conformance suite, warm runner on | **427 attempts: 413 held, 6 documented exceptions, 4 not testable, 4 skipped, 0 violated, 0 inconclusive**, in one full run of 38 min 19 s. The first full run had 1 violated attempt (the permission drift check did not know the tightened create condition; fixed in the check) and 8 inconclusive ones (two defects of the suite, fixed). All 241 denied fixtures held, among them 71 checker evasions |
+| SC-005: 200 concurrent plans with an apply of the same unit | 200 succeeded in 4 min 4 s; 64 plans of `payments-dev/app` finished after its apply started; the apply succeeded and the lock was free afterwards; no run was refused by the job run quota |
+| The warm runner at its default size | 22 attempts held (a burst of 20 runs each executed once, 5 by the warm instance and 15 by the job); a plan on the warm instance finished with exit 2 in 13 s |
+| Plans on hardened (spot samples, not SC-002's measurement) | a single unit with an uncommitted edit: exit 2 in 15 s; `--all` over four units: 31 s |
+| Deploy test, onboarding, offboarding and leftover check | passed with OpenTofu after three defects of the test were fixed; with Terraform the onboarding and offboarding held, and the leftover check, run afterwards with the fixed check, found only the documented survivors |
+| GitHub Actions | a real job of this repository signed in with its own OIDC token as `cloud_agent` and planned (exit 2); another workspace's unit, `generate`, a drift check of a commit the token does not name, and a token for another audience were refused (exit 4). The scheduled permission check ran from GitHub through a workload identity pool and reported no findings (2 workspaces, 3 callers, 75 grants) |
+
+The hardened profile with the warm runner on 2026-11-24
 ([validation-gcp.md](validation-gcp.md#hardened-profile-with-the-warm-runner-2026-11-24)):
 
 | Check | Result |

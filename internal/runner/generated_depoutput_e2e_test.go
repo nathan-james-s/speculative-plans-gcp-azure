@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/locate"
+	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/redact"
 	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/testtools"
 )
 
@@ -185,5 +188,38 @@ func TestGenerateShimRefusesAChangedDependencyBackendRealTools(t *testing.T) {
 	copied, err := os.ReadFile(filepath.Join(s.snaps, filepath.Base(again), "backend.tf")) // #nosec G304 -- test file
 	if err != nil || !strings.Contains(string(copied), "other.tfstate") {
 		t.Errorf("the changed backend file was not copied for a check: %q, %v", copied, err)
+	}
+}
+
+// With real Terragrunt and OpenTofu: the outputs Terragrunt reads in a
+// dependency's temporary output directory pass through the shim, which keeps
+// a copy, so the runner sees which of them the dependency's state marks
+// sensitive, and their values join the scrub set (sensitive.go).
+func TestGenerateShimCapturesRemoteStateDependencyOutputsRealTools(t *testing.T) {
+	s := newShimPrep(t)
+	const secret = "Temp-Dir-Output-Secret-3Hd8" // #nosec G101 -- a fake secret for the test
+	must(t, os.WriteFile(filepath.Join(s.live, "net", "terraform.tfstate"), []byte(`{"version":4,"terraform_version":"1.13.9","serial":1,"lineage":"l",`+
+		`"outputs":{"subnet_id":{"value":"real-subnet","type":"string"},"token":{"value":"`+secret+`","type":"string","sensitive":true}},"resources":[]}`), 0o600))
+	file, _, _ := s.heldBack(shimTemps{}, filepath.Join(t.TempDir(), "0"))
+	capture := filepath.Join(t.TempDir(), "capture")
+	must(t, os.Mkdir(capture, 0o750))
+	ok, dirs := s.round(shimTemps{allowed: []approvedTemp{{dep: filepath.Join(s.live, "net"), files: []string{file}}}, capture: capture})
+	if !ok || len(dirs) != 0 {
+		t.Fatalf("terragrunt init with the checked backend file: %v, pending %q", ok, dirs)
+	}
+	work := t.TempDir()
+	p := &pipeline{cfg: Config{WorkDir: work}, log: slog.New(slog.DiscardHandler), scrub: redact.NewScrubber(),
+		targets: map[string]*depTarget{"live/net": {inWS: true, exists: true}}}
+	u := &unitRun{unit: locate.Unit{Dir: "live/api", Terragrunt: true}, realOutputs: true}
+	must(t, os.MkdirAll(filepath.Dir(captureDir(work, 0)), 0o750))
+	must(t, os.Rename(capture, captureDir(work, 0)))
+	if s := p.readCaptures(u, filepath.Dir(s.live)); s != nil {
+		t.Fatal(s.outcome.Denial)
+	}
+	if got := u.outputs["live/net"]; !got["token"] || got["subnet_id"] || len(got) != 2 {
+		t.Errorf("outputs read %v, want token sensitive and subnet_id not", got)
+	}
+	if out := p.scrub.String("x " + secret + " y real-subnet"); strings.Contains(out, secret) || !strings.Contains(out, "real-subnet") {
+		t.Errorf("scrubbed %q", out)
 	}
 }

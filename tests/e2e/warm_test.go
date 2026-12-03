@@ -255,9 +255,14 @@ func TestWarmQueueFailedClaimLeavesTheRunForTheJob(t *testing.T) {
 		t.Errorf("the job started %s after the command, before the message's hold of %s ended", d, q.hide)
 	}
 	q.waitEmpty()
-	// The warm runner tries its claim three times before it gives up.
+	// The warm runner retries its claim until the claim deadline. Each failed
+	// try reads the claim back, so a later try finds the job's claim (the
+	// message's hold has ended by then) and reports the run as taken; had the
+	// deadline come first, it would report leaving the run. Either way it
+	// never executes the run, which exactlyOnce checks.
 	deadline := time.Now().Add(time.Minute)
-	for !q.logged("warm: the claim failed; the run is left for the job", run.ID) {
+	for !q.logged("warm: the claim failed; the run is left for the job", run.ID) &&
+		!q.logged("warm: another runner has the run; waiting for the next", run.ID) {
 		if time.Now().After(deadline) {
 			t.Fatal("the warm runner did not report leaving the run")
 		}
@@ -267,12 +272,11 @@ func TestWarmQueueFailedClaimLeavesTheRunForTheJob(t *testing.T) {
 	q.exactlyOnce(run)
 }
 
-// A job execution whose claim fails for a reason other than "taken" (after
-// its three tries) leaves the message on the queue: it comes back when its
-// hold ends, and the next execution claims and executes the run, exactly
-// once.
-func TestQueueJobFailedClaimLeavesTheRunForTheNextExecution(t *testing.T) {
-	q := newQueueJobs(t, 100*time.Millisecond, time.Second)
+// A job execution whose claim creates fail a few times keeps retrying while
+// it holds the message, and its retry creates the claim: it executes the run
+// itself, exactly once, without waiting for the message to come back.
+func TestQueueJobClaimRetriedUntilItSucceeds(t *testing.T) {
+	q := newQueueJobs(t, 100*time.Millisecond, 5*time.Second)
 	q.failJobClaims.Store(3)
 	start := time.Now()
 	res := q.iac(alice, "plan", "live/network")
@@ -285,8 +289,8 @@ func TestQueueJobFailedClaimLeavesTheRunForTheNextExecution(t *testing.T) {
 	if c := q.exactlyOnce(run); c.Executor != model.ExecutorJob {
 		t.Errorf("claimed by %s, want the job", c.Executor)
 	}
-	if !q.logged("dev harness: the claim failed; the message is left on the queue", run.ID) {
-		t.Error("the first execution did not report leaving the message")
+	if q.logged("dev harness: the claim failed; the message is left on the queue", run.ID) {
+		t.Error("the execution left the message although its retry created the claim")
 	}
 	if n := q.failJobClaims.Load(); n >= 0 {
 		t.Errorf("the job claim failures were not all used (%d left)", n)
@@ -294,8 +298,96 @@ func TestQueueJobFailedClaimLeavesTheRunForTheNextExecution(t *testing.T) {
 	q.devHarness.mu.Lock()
 	ranAt := q.dispatched[run.ID]
 	q.devHarness.mu.Unlock()
-	if d := ranAt.Sub(start); d < q.hide {
-		t.Errorf("the execution that ran the run started %s after the command, before the first hold of %s ended", d, q.hide)
+	if d := ranAt.Sub(start); d >= q.hide {
+		t.Errorf("the execution that ran the run started %s after the command, after the hold of %s ended", d, q.hide)
+	}
+}
+
+// lossyClaims is the job's view of claim storage that loses answers: the
+// first claim create is written but reported as failed, and the next
+// *getFails reads of a claim fail.
+type lossyClaims struct {
+	iface.BlobStore
+	lost     atomic.Bool
+	getFails *atomic.Int32
+}
+
+func (l *lossyClaims) Put(ctx context.Context, key string, r io.Reader, ifAbsent bool) error {
+	if strings.HasSuffix(key, "/out/claim") && l.lost.CompareAndSwap(false, true) {
+		if err := l.BlobStore.Put(ctx, key, r, ifAbsent); err != nil {
+			return err
+		}
+		return errors.New("connection reset")
+	}
+	return l.BlobStore.Put(ctx, key, r, ifAbsent)
+}
+
+func (l *lossyClaims) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+	if strings.HasSuffix(key, "/out/claim") && l.getFails.Add(-1) >= 0 {
+		return nil, errors.New("storage unavailable")
+	}
+	return l.BlobStore.Get(ctx, key)
+}
+
+// The job path of a host that starts a job per run (GCP): the job's claim
+// create lands but reports an error, and its read-backs fail at first. The job
+// retries, finds its own claim, and executes the run: it succeeds, with
+// exactly one executor. Before, the claim's state was "unknown", the job
+// walked away, and the run stayed queued until it timed out.
+func TestJobClaimLostAnswerAndFlakyReadsRunsOnce(t *testing.T) {
+	var getFails atomic.Int32
+	getFails.Store(2)
+	h := newDevHarnessWith(t, nil, func(x *runner.DevHarness) {
+		x.RunClaim = func(ws string) bool { return ws == "payments-dev" }
+		x.JobClaims = &lossyClaims{BlobStore: x.Blobs, getFails: &getFails}
+	})
+	w := &warmHarness{devHarness: h, stopFn: func() {}}
+	res := w.iac(alice, "plan", "live/network")
+	if res.code != cli.ExitNoChanges {
+		t.Fatalf("exit %d\n%s", res.code, res.both)
+	}
+	w.finish(res)
+	run := w.onlyRun()
+	if run.Status != model.StatusSucceeded {
+		t.Errorf("status %s, want succeeded", run.Status)
+	}
+	if c := w.exactlyOnce(run); c.Executor != model.ExecutorJob {
+		t.Errorf("claimed by %s, want the job", c.Executor)
+	}
+	if n := getFails.Load(); n >= 0 {
+		t.Errorf("the read failures were not all used (%d left)", n)
+	}
+}
+
+// The queue path (Azure): the same lost answer, with read-backs that fail for
+// longer than the message's hold. The message comes back mid-retry and a
+// second execution takes it; it finds the first execution's claim and runs
+// nothing, and the first, once its read-back works, executes the run. The run
+// succeeds, with exactly one executor.
+func TestQueueJobClaimRetriesOutlastingTheHoldRunOnce(t *testing.T) {
+	q := newQueueJobs(t, 100*time.Millisecond, time.Second)
+	var getFails atomic.Int32
+	// With waits of 10 ms doubling, eight failed reads span about 2.5 s.
+	getFails.Store(8)
+	q.dev.JobClaims = &lossyClaims{BlobStore: q.dev.Blobs, getFails: &getFails}
+	res := q.iac(alice, "plan", "live/network")
+	if res.code != cli.ExitNoChanges {
+		t.Fatalf("exit %d\n%s", res.code, res.both)
+	}
+	run := q.onlyRun()
+	q.waitEmpty()
+	q.finish(res)
+	if got := q.runByID(run.ID); got.Status != model.StatusSucceeded {
+		t.Errorf("status %s, want succeeded", got.Status)
+	}
+	if c := q.exactlyOnce(run); c.Executor != model.ExecutorJob {
+		t.Errorf("claimed by %s, want the job", c.Executor)
+	}
+	if !q.logged("dev harness: another runner has the run", run.ID) {
+		t.Error("no second execution found the run claimed: the message did not come back during the retries")
+	}
+	if q.logged("dev harness: the claim failed; the message is left on the queue", run.ID) {
+		t.Error("an execution left the message")
 	}
 }
 

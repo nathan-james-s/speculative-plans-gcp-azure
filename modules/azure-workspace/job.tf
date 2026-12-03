@@ -48,7 +48,7 @@ locals {
 
 # Event-driven job: the scaler starts one execution per queue message
 # (queueLength 1), authenticating to the queue with the workspace identity, and
-# a failed execution is never retried (spike T040).
+# a failed execution is never retried.
 resource "azurerm_container_app_job" "runner" {
   name                         = local.job_name
   resource_group_name          = var.platform.resource_group_name

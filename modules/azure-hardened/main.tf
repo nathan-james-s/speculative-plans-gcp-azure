@@ -14,7 +14,8 @@
 #   endpoint goes over Azure's backbone, not through the proxy.
 #
 # Nothing here has an inbound path from the internet: the proxy VM has no public
-# IP and no SSH server. The environment's own public ingress (the Plan API) uses
+# IP and no running SSH server (stopped and masked at first boot, and no
+# inbound rule for it). The environment's own public ingress (the Plan API) uses
 # a load balancer Azure manages outside this subnet.
 
 locals {

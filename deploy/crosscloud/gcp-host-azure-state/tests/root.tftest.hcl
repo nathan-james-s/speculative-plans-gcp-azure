@@ -331,3 +331,26 @@ run "settings_for_a_removed_workspace_are_refused" {
   }
   expect_failures = [terraform_data.checks]
 }
+
+# --- Tags ------------------------------------------------------------------------
+#
+# Every resource type here that takes tags carries them: the resource group and
+# the managed identities. The types that cannot are listed in ../README.md.
+
+run "every_taggable_resource_type_carries_the_tags" {
+  command = plan
+  variables {
+    # app and managed-by are the root's: a caller's value for either is replaced.
+    tags = { team = "platform", app = "something-else" }
+  }
+  assert {
+    condition     = azurerm_resource_group.xc.tags == tomap({ app = "specplan", "managed-by" = "terraform", team = "platform" })
+    error_message = "azurerm_resource_group: app = specplan, managed-by = terraform, and the caller's tags"
+  }
+  assert {
+    condition = (toset(keys(azurerm_user_assigned_identity.plan)) == toset(["team-a", "team-b"]) &&
+      alltrue([for ws, i in azurerm_user_assigned_identity.plan :
+    i.tags == tomap({ app = "specplan", "managed-by" = "terraform", team = "platform", workspace = ws })]))
+    error_message = "azurerm_user_assigned_identity: the same tags, plus its workspace"
+  }
+}

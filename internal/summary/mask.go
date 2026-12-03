@@ -238,6 +238,31 @@ func typeChild(t any, key any) any {
 	return nil
 }
 
+// valueMask is the mask a resource's value is rendered and collected with: the
+// plan's own mask, the provider schema's, and the copies derivedMask knows.
+func (s *Schemas) valueMask(provider, mode, typ string, planMask, v any) any {
+	return derivedMask(provider, mode, typ, mergeMasks(planMask, s.mask(provider, mode, typ, v)))
+}
+
+// derivedMask gives a copy the mask of what it copies. A value a provider
+// computes is never marked sensitive, whatever it was computed from: the mark
+// does not cross the provider. terraform_data's output is a copy of its input,
+// and every apply stores it in state unmarked, so it gets input's mask here.
+// (Code cannot read the copy itself: the source check refuses it, rule
+// tf.unmarked_copy.)
+func derivedMask(provider, mode, typ string, m any) any {
+	obj, ok := m.(map[string]any)
+	if !ok || mode != "managed" || typ != "terraform_data" || provider != "terraform.io/builtin/terraform" || !maskAny(obj["input"]) {
+		return m
+	}
+	out := make(map[string]any, len(obj)+1)
+	for k, v := range obj {
+		out[k] = v
+	}
+	out["output"] = mergeMasks(obj["output"], obj["input"])
+	return out
+}
+
 // mask returns the schema-derived mask for a value of the given resource.
 func (s *Schemas) mask(provider, mode, typ string, v any) any {
 	if s == nil {

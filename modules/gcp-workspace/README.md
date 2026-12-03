@@ -30,8 +30,10 @@ so a review of it covers them all.
 - The `<name>_rn_<workspace>` role (read by name, no listing) on `ws/<workspace>/` of the
   platform bucket.
 - `roles/storage.objectCreator` on the platform bucket, with a condition that limits it to
-  objects named `ws/<workspace>/runs/<run>/out/...`. Creating can't replace an object, so the
-  runner can't plant a request or bundle, nor overwrite output once written.
+  objects named `ws/<workspace>/runs/<run>/out/...`, where `<run>` is one path segment.
+  Creating can't replace an object, so the runner can't plant a request or bundle, nor
+  overwrite output once written. The condition does not say which run: a runner can create
+  output names under any run of its own workspace.
 - With `plan_policy_archive` set: the `<name>_rn_<workspace>` role on the platform bucket,
   with a condition naming exactly the archive's object (`policy/<name>.tar.gz`). The role
   has `storage.objects.get` only, so no listing, no write, no delete.
@@ -95,3 +97,7 @@ and Firestore documents. `time_sleep` creates nothing in the cloud.
 Mocked tests: `tests/` (`tofu test` or `terraform test` in this directory).
 `guarantees.tftest.hcl` pins the narrowest grants (secret access per secret, the
 create-only output grant and its condition) and the labels per resource type.
+`grants.tftest.hcl` pins the complete set: it reads this module's `.tf` files and fails
+when an IAM resource or a module call is added that it does not list, and it pins the role,
+resource, member and condition of every grant, so the plan identity holds exactly what is
+listed above (no Firestore role among them).

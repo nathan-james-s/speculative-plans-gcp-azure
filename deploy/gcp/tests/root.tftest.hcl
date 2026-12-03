@@ -70,7 +70,7 @@ run "sample_estate_is_off_by_default" {
   }
 }
 
-# --- T097 -----------------------------------------------------------------------
+# --- Callers: assignments as the Plan API reads them -----------------------------
 
 run "callers_are_written_as_the_plan_api_reads_them" {
   command = plan
@@ -448,6 +448,41 @@ run "azurerm_locations_with_azure_state_are_accepted" {
     condition     = keys(output.crosscloud_inputs.workspaces) == ["ws-a"] && output.crosscloud_inputs.workspaces["ws-a"].state_locations == [{ account = "stexample", container = "c", prefix = "ws-a/" }]
     error_message = "crosscloud_inputs must list the workspaces with azurerm state and only their azurerm locations"
   }
+}
+
+# A state location's own subscription_id is a deploy/azure setting. Here every
+# azurerm state account is in azure_state.subscription_id and nothing would
+# read a location's own value, so it is refused, on either backend, rather
+# than dropped.
+run "a_state_location_subscription_id_is_refused" {
+  command = plan
+  variables {
+    profile  = "hardened"
+    hardened = { restrict_platform_storage = false }
+    azure_state = {
+      tenant_id       = "00000000-0000-0000-0000-00000000000a"
+      subscription_id = "00000000-0000-0000-0000-00000000000b"
+      client_ids      = { ws-a = "00000000-0000-0000-0000-00000000000c" }
+    }
+    workspaces = {
+      ws-a = { state_locations = [{ backend = "azurerm", account = "stexample", container = "c", prefix = "ws-a/", subscription_id = "00000000-0000-0000-0000-00000000000d" }] }
+    }
+    trusted_github_repositories = []
+    service_callers             = []
+  }
+  expect_failures = [terraform_data.validation]
+}
+
+run "a_gcs_location_subscription_id_is_refused" {
+  command = plan
+  variables {
+    workspaces = {
+      ws-a = { state_locations = [{ backend = "gcs", bucket = "state", prefix = "ws-a/", subscription_id = "00000000-0000-0000-0000-00000000000d" }] }
+    }
+    trusted_github_repositories = []
+    service_callers             = []
+  }
+  expect_failures = [terraform_data.validation]
 }
 
 # An azurerm prefix is matched by string prefix, so "ws-a" would also cover
@@ -1134,7 +1169,7 @@ run "oauth_client_secret_needs_the_client_id" {
   expect_failures = [terraform_data.validation]
 }
 
-# --- T117 --------------------------------------------------------------------------------
+# --- Image mirror (FR-054) -----------------------------------------------------------
 
 run "image_mirror_serves_api_and_jobs" {
   command = apply

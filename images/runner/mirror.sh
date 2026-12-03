@@ -12,6 +12,10 @@
 # platform, such as linux_amd64 (default: OpenTofu's own). When every package is
 # already in <out-dir> and matches its pin, nothing is downloaded.
 #
+# PROVIDERS names another providers file in place of providers.hcl, pinned in the
+# file of the same name ending in .lock.hcl: `make provider-mirror` adds the
+# test-only providers of test-providers.hcl to the tests' mirror this way.
+#
 # To change a provider, change its version in providers.hcl, then refresh the pins
 # from the repository root, review the diff, and commit both files:
 #
@@ -23,7 +27,13 @@ set -eu
 out=${1:?usage: mirror.sh <out-dir> [provider ...]}
 shift
 here=$(cd "$(dirname "$0")" && pwd)
-lock="$here/providers.lock.hcl"
+providers=${PROVIDERS:-$here/providers.hcl}
+case "$providers" in
+*.hcl) lock=${providers%.hcl}.lock.hcl ;;
+*) echo "mirror.sh: PROVIDERS must name a .hcl file" >&2; exit 1 ;;
+esac
+[ -f "$providers" ] && [ -f "$lock" ] || { echo "mirror.sh: $providers or $lock is missing" >&2; exit 1; }
+pins=${lock##*/}
 tofu=${TOFU:-tofu}
 platform=${PLATFORM:-$("$tofu" version -json | sed -n 's/.*"platform": *"\([^"]*\)".*/\1/p')}
 case "$platform" in
@@ -34,19 +44,19 @@ esac
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT INT TERM
 
-# name source version, one line per provider of providers.hcl.
+# name source version, one line per provider of the providers file.
 awk '
 $2 == "=" && $3 == "{" { name = $1; src = ""; next }
 name != "" && $1 == "source" { src = $3; gsub(/"/, "", src); next }
 name != "" && $1 == "version" { ver = $3; gsub(/"/, "", ver); print name, src, ver; name = "" }
-' "$here/providers.hcl" >"$work/all"
-[ -s "$work/all" ] || { echo "mirror.sh: no provider found in providers.hcl" >&2; exit 1; }
+' "$providers" >"$work/all"
+[ -s "$work/all" ] || { echo "mirror.sh: no provider found in $providers" >&2; exit 1; }
 
 if [ "$#" -gt 0 ]; then
 	: >"$work/list"
 	for want in "$@"; do
 		awk -v w="$want" '$1 == w' "$work/all" >"$work/one"
-		[ -s "$work/one" ] || { echo "mirror.sh: $want is not in providers.hcl" >&2; exit 1; }
+		[ -s "$work/one" ] || { echo "mirror.sh: $want is not in ${providers##*/}" >&2; exit 1; }
 		cat "$work/one" >>"$work/list"
 	done
 else
@@ -68,12 +78,12 @@ verify() {
 		fi
 		block=$(awk -v p="provider \"registry.opentofu.org/$src\" {" '$0 == p { on = 1; next } on && /^}/ { exit } on' "$lock")
 		if ! printf '%s\n' "$block" | grep -q "^  version *= \"$ver\"$"; then
-			echo "mirror.sh: providers.lock.hcl does not pin $src $ver; refresh it (see the top of this script)" >&2
+			echo "mirror.sh: $pins does not pin $src $ver; refresh it (see the top of this script)" >&2
 			exit 1
 		fi
 		sum=$(sha256 "$zip")
 		if ! printf '%s\n' "$block" | grep -q "\"zh:$sum\""; then
-			echo "mirror.sh: $zip has SHA-256 $sum, which providers.lock.hcl does not pin for $src $ver" >&2
+			echo "mirror.sh: $zip has SHA-256 $sum, which $pins does not pin for $src $ver" >&2
 			exit 1
 		fi
 	done <"$work/list"

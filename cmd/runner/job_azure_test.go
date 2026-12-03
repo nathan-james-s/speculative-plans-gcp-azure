@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/cloud/azure"
 	"github.com/nathan-james-s/speculative-plans-gcp-azure/internal/config"
@@ -98,7 +99,6 @@ func (p *testProc) runFrom(q *jobQueue) int {
 	proc.claimMessage = func(cfg config.Runner) claimFunc {
 		return queueClaimer(cfg, func(config.Runner) (queueTaker, error) { return q, nil })
 	}
-	proc.claimRetry = 1
 	return run(context.Background(), proc)
 }
 
@@ -131,8 +131,8 @@ func TestAzureJobFailedClaimLeavesTheRunForTheNextExecution(t *testing.T) {
 	if len(first.executed) != 0 || first.blobs.readRunInput(runA) {
 		t.Fatal("a run whose claim failed was executed or read")
 	}
-	if n := len(first.claims()); n != 3 {
-		t.Errorf("%d claim attempts, want 3", n)
+	if n := len(first.claims()); n < 2 || first.slept != runner.ClaimDeadline {
+		t.Errorf("%d claim attempts over %s, want retries until %s", n, first.slept, runner.ClaimDeadline)
 	}
 	if q.deletes != 0 || !q.onQueue() {
 		t.Fatalf("deletes %d, on queue %v: the message must be left", q.deletes, q.onQueue())
@@ -161,6 +161,87 @@ func TestAzureJobFailedClaimLeavesTheRunForTheNextExecution(t *testing.T) {
 	third.blobs = first.blobs
 	if code := third.runFrom(q2); code != 0 || len(third.executed) != 0 || q2.deletes != 1 || q2.onQueue() {
 		t.Fatalf("claimed run delivered again: exit %d executed %v deletes %d", code, third.executed, q2.deletes)
+	}
+}
+
+// Every claim attempt reports an error, and the third was written (its answer
+// was lost). The execution reads the claim back, finds its own, and executes
+// the run. If it left the message instead, the run would be lost:
+// the next execution finds a claim that is not its own, deletes the message,
+// and executes nothing. The run is executed exactly once.
+func TestAzureJobClaimThatLandedOnTheLastAttemptIsExecutedOnce(t *testing.T) {
+	q := newJobQueue(runA)
+	first := azureJob(t, true)
+	first.blobs.putErr, first.blobs.landOn = errors.New("connection reset"), 3
+	code := first.runFrom(q)
+	if n := len(first.claims()); n != 3 {
+		t.Errorf("%d claim attempts, want 3", n)
+	}
+	// Whatever the first execution did, the message's later deliveries are
+	// played out, as the queue would.
+	q.expire()
+	second := azureJob(t, true)
+	second.blobs = first.blobs
+	second.blobs.putErr = nil
+	second.runFrom(q)
+	if total := len(first.executed) + len(second.executed); total != 1 {
+		t.Fatalf("the run was executed %d times (first %v, second %v), want exactly once", total, first.executed, second.executed)
+	}
+	if code != 0 || len(first.executed) != 1 {
+		t.Errorf("first execution: exit %d executed %v, want it to execute the run its claim holds", code, first.executed)
+	}
+	if q.onQueue() {
+		t.Error("the message is still on the queue")
+	}
+}
+
+// The claim's retries outlast the message's 30-second hold: the message comes
+// back mid-retry and a second execution takes it. Whichever execution's nonce
+// is in the claim executes the run, and only that one: exactly once, whether
+// the first execution's create landed (it wins on a later read-back) or not
+// (the second wins, and the first then finds the run taken).
+func TestAzureJobMessageBackDuringClaimRetriesRunsOnce(t *testing.T) {
+	for name, landed := range map[string]bool{"first create landed": true, "first create lost": false} {
+		t.Run(name, func(t *testing.T) {
+			q := newJobQueue(runA)
+			first := azureJob(t, true)
+			first.blobs.putErr, first.blobs.getFails = errors.New("connection reset"), 2
+			if landed {
+				first.blobs.landOn = 1
+			}
+			second := azureJob(t, true)
+			second.blobs = &spyBlobs{BlobStore: first.blobs.BlobStore}
+			secondCode := -1
+			proc := first.process()
+			proc.claimMessage = func(cfg config.Runner) claimFunc {
+				return queueClaimer(cfg, func(config.Runner) (queueTaker, error) { return q, nil })
+			}
+			proc.claimSleep = func(ctx context.Context, d time.Duration) error {
+				if secondCode == -1 {
+					// The hold ends while the first execution waits to retry.
+					q.expire()
+					secondCode = second.runFrom(q)
+				}
+				return ctx.Err()
+			}
+			code := run(context.Background(), proc)
+			if total := len(first.executed) + len(second.executed); total != 1 {
+				t.Fatalf("executed by the first %v and the second %v, want exactly once", first.executed, second.executed)
+			}
+			if code != 0 || secondCode != 0 {
+				t.Errorf("exit codes %d, %d, want 0 and 0", code, secondCode)
+			}
+			winner := second
+			if landed {
+				winner = first
+			}
+			if len(winner.executed) != 1 {
+				t.Errorf("the wrong execution ran the run (first %v, second %v)", first.executed, second.executed)
+			}
+			if q.onQueue() {
+				t.Error("the message is still on the queue")
+			}
+		})
 	}
 }
 

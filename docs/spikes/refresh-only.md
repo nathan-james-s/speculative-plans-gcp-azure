@@ -1,5 +1,11 @@
 # Spike, local half: refresh-only drift with no submitted code
 
+This page is a dated record of an experiment run while the platform was being designed, kept
+as the evidence behind a design decision. It is for readers who want to check that evidence;
+you do not need it to deploy or operate the platform. It describes the code, names, and
+defaults of its date, which may have changed since: current behaviour is in
+[decisions.md](../decisions.md) and the deployment guides.
+
 Date: 2026-11-20. Machine: macOS arm64, offline. Tools: OpenTofu 1.13.9 (`versions.env`).
 Providers: `hashicorp/time` 0.14.2, `hashicorp/random` 3.9.1 and `hashicorp/azurerm` 5.14.0,
 from binaries already on the machine, served through a filesystem mirror with

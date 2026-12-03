@@ -543,11 +543,29 @@ func (s *Server) recordedUnits(ctx context.Context, c authz.Caller, workspace, r
 		// are is not known here, so none is listed.
 		return []string{}, nil
 	}
-	_, files, err := s.recordedBundle(ctx, code)
+	// Bounded as listing.go describes.
+	leave, err := s.listings.enter(c.Principal)
 	if err != nil {
 		return nil, err
 	}
-	found, err := s.unitsOf(files)
+	defer leave()
+	// As recordedBundleChecked, with the bundle limits checked before its
+	// content is looked at.
+	b, err := s.loadBundle(ctx, code.UploadedBy, code.BundleDigest)
+	if err == nil {
+		if err := s.listable(b); err != nil {
+			return nil, err
+		}
+		err = s.bundleComplete(ctx, code.UploadedBy, b)
+	}
+	var p *apierr.Problem
+	if errors.As(err, &p) {
+		return nil, recordedContentGone(code)
+	}
+	if err != nil {
+		return nil, err
+	}
+	found, err := s.unitsIn(ctx, b, recordedContentGone(code))
 	if err != nil {
 		return nil, err
 	}
@@ -559,22 +577,9 @@ func (s *Server) recordedUnits(ctx context.Context, c authz.Caller, workspace, r
 	}), nil
 }
 
-// recordedBundle reads a recorded commit's bundle and files: the uploader's
-// bundle, whose content the uploader proved it holds.
-func (s *Server) recordedBundle(ctx context.Context, code driftCode) (model.Bundle, []bundle.File, error) {
-	b, err := s.recordedBundleChecked(ctx, code)
-	if err != nil {
-		return b, nil, err
-	}
-	files, err := s.readBundleFiles(ctx, b)
-	if errors.Is(err, iface.ErrNotFound) {
-		return b, nil, recordedContentGone(code)
-	}
-	return b, files, err
-}
-
-// recordedBundleChecked loads a recorded commit's bundle and checks, without
-// reading it, that all its content is still stored.
+// recordedBundleChecked loads a recorded commit's bundle (the uploader's, whose
+// content the uploader proved it holds) and checks, without reading it, that
+// all its content is still stored.
 func (s *Server) recordedBundleChecked(ctx context.Context, code driftCode) (model.Bundle, error) {
 	b, err := s.loadBundle(ctx, code.UploadedBy, code.BundleDigest)
 	if err == nil {

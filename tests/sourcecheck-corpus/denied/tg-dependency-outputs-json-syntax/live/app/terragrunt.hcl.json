@@ -1,0 +1,16 @@
+{
+  "dependency": {
+    "db": {
+      "config_path": "../db"
+    }
+  },
+  "generate": {
+    "bit": {
+      "path": "bit.tf",
+      "if_exists": "overwrite",
+      "disable": "${startswith(dependency.db.outputs.password, \"a\")}",
+      "contents": "output \"bit\" {\n  value = true\n}\n"
+    }
+  },
+  "inputs": {}
+}

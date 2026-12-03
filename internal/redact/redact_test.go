@@ -226,6 +226,46 @@ func TestGitleaksIgnoresPlaceholderAndMaskedText(t *testing.T) {
 	}
 }
 
+// Generated configuration replaces a sensitive attribute with a bare reference to
+// a variable; the platform rule must not take the variable's name for a secret
+// (it did, and the reference became the placeholder). The exception is narrow: a
+// quoted "var.…" value, a longer traversal, and a secret further along the same
+// line are still found.
+func TestGitleaksIgnoresGeneratedVariableReferences(t *testing.T) {
+	bin := testtools.Require(t, "gitleaks")
+	g := Gitleaks{Binary: bin, TempDir: t.TempDir()}
+	refs := []string{
+		"  admin_password = var.example_vm_vm_admin_password\n",
+		"    password = var.tfcoremock_secret_imported_login_password\n",
+		"  client_secret = var.azuread_application_password_imported_client_secret\n",
+		"  api_token = var.x_y_api_token\n",
+		"  private_key_pem_wo = var.tls_cert_request_imported_private_key_pem_wo\n",
+	}
+	found, err := g.Scan(context.Background(), []string{strings.Join(refs, "")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 0 {
+		t.Fatalf("variable references reported as secrets: %q", found)
+	}
+
+	quoted := "var.Qz8xVt9LmPw2Ks7Hd4Yb"
+	traversal := "var.secrets_holder.Qz8xVt9LmPw2"
+	found, err = g.Scan(context.Background(), []string{
+		"+ password = \"" + quoted + "\"\n" +
+			"  client_secret = " + traversal + "\n" +
+			"  token = var.x_y_api_token, client_secret = \"" + genericSecret + "\"\n",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{quoted, traversal, genericSecret} {
+		if !contains(found, want) {
+			t.Errorf("gitleaks with the platform config missed %q; found %q", want, found)
+		}
+	}
+}
+
 // hostileConfig allowlists everything. Gitleaks honours it when it is in the scanned
 // directory or named by GITLEAKS_CONFIG; the platform scanner must not.
 const hostileConfig = `

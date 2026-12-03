@@ -94,7 +94,9 @@ func (l toolLog) checkNoLockNoWrite(t *testing.T, wantRefreshOnly bool) {
 			if slices.Contains(fields, "-refresh-only") != wantRefreshOnly || slices.Contains(fields, "-refresh=false") {
 				t.Errorf("plan, refresh-only %v: %s", wantRefreshOnly, line)
 			}
-		case "show", "providers", "output", "version", "-version":
+		case "show", "providers", "output", "validate", "version", "-version":
+			// Read-only. validate is the static check before any credential
+			// is loaded (internal/runner/static.go); it reads no state.
 		default:
 			// apply, refresh, import, state, force-unlock, ... must never run.
 			t.Errorf("unexpected OpenTofu command %q: %s", sub, line)

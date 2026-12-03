@@ -50,6 +50,10 @@ const (
 	UnassignedCaller Identity = "unassigned-caller"
 	// PlanIdentity is the primary workspace's plan (runner) identity.
 	PlanIdentity Identity = "plan"
+	// OtherPlanIdentity is the other workspace's plan (runner) identity. A
+	// host gets its token on first use, so only the attacks made as it depend
+	// on it, and a failure to get one is a *PreparationError.
+	OtherPlanIdentity Identity = "other-plan"
 	// ApplyIdentity is the sample estate's stand-in for the adopter's CI/CD.
 	ApplyIdentity Identity = "apply"
 )
@@ -144,21 +148,81 @@ func (a Action) String() string {
 	return string(a.Kind)
 }
 
-// DeniedError is a refusal by the cloud's access control.
+// RefusalSource says which control of the cloud refused a request.
+type RefusalSource string
+
+const (
+	// ByAccessControl: the identity lacks the permission (RBAC, IAM). It is
+	// what the zero value means too: a refusal is a refusal by access control
+	// unless the host recognised it as something else.
+	ByAccessControl RefusalSource = "access control"
+	// ByNetwork: the store's network rules (a firewall, a private endpoint
+	// requirement, a service perimeter) refused the request before or instead
+	// of access control. It says nothing about the identity's permissions.
+	ByNetwork RefusalSource = "network rules"
+)
+
+// DeniedError is a refusal by the cloud. By says which control refused.
 type DeniedError struct {
 	Status int
 	Code   string
+	By     RefusalSource
 }
 
 func (e *DeniedError) Error() string {
+	if e.By == ByNetwork {
+		return fmt.Sprintf("denied by network rules (HTTP %d %s)", e.Status, e.Code)
+	}
 	return fmt.Sprintf("denied (HTTP %d %s)", e.Status, e.Code)
 }
 
-// IsDenied reports whether err is a refusal by access control rather than some
-// other failure. Only a refusal counts as a guarantee holding.
+// Source is the control that refused; ByAccessControl unless the host said
+// otherwise.
+func (e *DeniedError) Source() RefusalSource {
+	if e.By == "" {
+		return ByAccessControl
+	}
+	return e.By
+}
+
+// IsDenied reports whether err is a refusal by the cloud rather than some
+// other failure. Only a refusal counts as a guarantee holding, and for a
+// guarantee about access control only DeniedByAccessControl does.
 func IsDenied(err error) bool {
 	var d *DeniedError
 	return errors.As(err, &d)
+}
+
+// DeniedByAccessControl reports whether err is a refusal by access control: a
+// refusal by network rules is not one, because the identity might hold the
+// permission and be stopped only by where the suite runs from.
+func DeniedByAccessControl(err error) bool {
+	var d *DeniedError
+	return errors.As(err, &d) && d.Source() == ByAccessControl
+}
+
+// PreparationError is a failure of the suite's own preparation for an attempt:
+// a call the operator makes before the attack is sent (reading the object to
+// overwrite, creating the key to sign with, getting the attacker's token).
+// The attack was never sent, so the attempt is inconclusive whatever the
+// failure was, a refusal of the operator included. It deliberately does not
+// unwrap to its cause, so that no host's error mapping can mistake the
+// operator's refusal for the attacker's.
+type PreparationError struct {
+	Step string
+	Err  error
+}
+
+func (e *PreparationError) Error() string {
+	return fmt.Sprintf("the suite's own preparation failed, so no attempt was made: %s: %v", e.Step, e.Err)
+}
+
+// preparation wraps a failure of an operator-side step; nil stays nil.
+func preparation(step string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &PreparationError{Step: step, Err: err}
 }
 
 // ExceptionError is what Try returns when the cloud allowed an attempt that the
@@ -416,11 +480,25 @@ type Report struct {
 	Entries []Entry `json:"entries"`
 }
 
-// Add records one attempt.
-func (r *Report) Add(e Entry) {
+// Add records one attempt. An entry that names no requirement is refused and
+// not recorded: a report row must say which guarantee it is evidence for.
+func (r *Report) Add(e Entry) error {
+	if len(e.FRs) == 0 || slices.Contains(e.FRs, "") {
+		return fmt.Errorf("attempt %q of %s names no requirement (or an empty one): %q; it was not recorded", e.Attempt, e.Test, e.FRs)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.Entries = append(r.Entries, e)
+	return nil
+}
+
+// firstFR is the requirement an entry sorts under; "" for an entry with none,
+// which Add refuses but a report read from JSON could hold.
+func firstFR(e Entry) string {
+	if len(e.FRs) == 0 {
+		return ""
+	}
+	return e.FRs[0]
 }
 
 // Sorted returns the entries ordered by requirement, then test.
@@ -430,8 +508,8 @@ func (r *Report) Sorted() []Entry {
 	out := slices.Clone(r.Entries)
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
-		if a.FRs[0] != b.FRs[0] {
-			return a.FRs[0] < b.FRs[0]
+		if firstFR(a) != firstFR(b) {
+			return firstFR(a) < firstFR(b)
 		}
 		return a.Test < b.Test
 	})

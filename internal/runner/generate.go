@@ -26,7 +26,8 @@ import (
 //
 // The adopter's plan policy is evaluated on the plan data as for a plan (step
 // 9), and a blocking failure denies the run; the generated configuration is
-// still returned, like a denied plan's text.
+// still returned, like a denied plan's text. A unit that failed returns no
+// configuration (failure.go).
 
 // generatedDir holds each unit's generated file, outside the bundle.
 const generatedDir = "generated"
@@ -67,17 +68,31 @@ func (p *pipeline) generate(ctx, toolCtx context.Context, units []*unitRun) mode
 	var gens []generatedOutput
 	timedOutRun := false
 	for i, u := range units {
-		p.chunks.progress(ctx, u.unit.Dir, Progress{Phase: PhaseStart})
+		if u.static != nil {
+			// The unit failed its static check, whose errors are shown.
+			out := p.buildUnit(toolCtx, u, *u.static)
+			p.finishProgress(ctx, u.unit.Dir, out.exitCode, nil)
+			outs = append(outs, out)
+			gens = append(gens, generatedOutput{})
+			continue
+		}
 		file := filepath.Join(dir, fmt.Sprintf("unit-%04d.tf", i))
+		stopBeat := p.startPlanning(ctx, u.unit.Dir)
 		r, raw, readErr := p.generateUnit(toolCtx, u, file)
+		stopBeat()
 		if r.denied != nil {
 			p.logGate("downloaded_code", time.Now(), r.denied)
 			return r.denied.outcome
 		}
 		out := p.buildUnit(toolCtx, u, r)
 		gen := p.processUnit(u, r, raw, readErr, &out)
-		code := out.exitCode
-		p.chunks.progress(ctx, u.unit.Dir, Progress{Phase: PhaseDone, ExitCode: &code})
+		if out.exitCode == model.ExitError {
+			// Nothing of a failed unit is shown but failureText: not its
+			// errors, and not what it generated before it failed, since which
+			// imports succeeded can be chosen by a secret.
+			out.text, out.summary, gen = failureText(u, r), nil, generatedOutput{}
+		}
+		p.finishProgress(ctx, u.unit.Dir, out.exitCode, r.progress)
 		outs = append(outs, out)
 		gens = append(gens, gen)
 		if r.timedOut || deadlinePassed(toolCtx) {
@@ -168,10 +183,17 @@ func (p *pipeline) redactionFailed(ctx context.Context, err error) model.RunOutc
 // generateUnit runs init, plan with -generate-config-out, show -json, and
 // providers schema -json for one unit, and reads the generated file. OpenTofu
 // writes the file even when the plan then fails (for example because the
-// generated configuration conflicts with itself), and that configuration is
-// what a developer needs to fix, so the file and the schemas are read whenever
-// init succeeded.
-func (p *pipeline) generateUnit(ctx context.Context, u *unitRun, file string) (unitResult, []byte, error) {
+// generated configuration conflicts with itself), so the file and the schemas
+// are read whenever init succeeded; but a unit that failed returns neither its
+// errors nor the file (failure.go): which imports were generated before the
+// plan failed can be chosen by a secret.
+func (p *pipeline) generateUnit(ctx context.Context, u *unitRun, file string) (finished unitResult, generated []byte, generatedErr error) {
+	defer func() {
+		finished = p.afterUnit(u, finished)
+		if finished.denied != nil {
+			generated, generatedErr = nil, nil
+		}
+	}()
 	if r, done := p.checkGenerated(ctx, u); done {
 		return r, nil, nil
 	}
@@ -188,7 +210,8 @@ func (p *pipeline) generateUnit(ctx context.Context, u *unitRun, file string) (u
 	}
 
 	pr, pw := io.Pipe()
-	events := &eventReader{emit: func(pg Progress) { p.chunks.progress(context.WithoutCancel(ctx), u.unit.Dir, pg) }}
+	held := &heldProgress{}
+	events := &eventReader{emit: held.add}
 	var wg sync.WaitGroup
 	wg.Go(func() { events.read(pr) })
 	path, args = p.tool(u, generateArgs(u.planFile, file)...)
@@ -204,14 +227,11 @@ func (p *pipeline) generateUnit(ctx context.Context, u *unitRun, file string) (u
 	case events.overlong > 0:
 		return unitResult{exitCode: model.ExitError, errText: overlongError(events.overlong)}, nil, nil
 	case res.ExitCode != model.ExitNoChanges && res.ExitCode != model.ExitChanges:
-		text := strings.Join(events.errors, "\n\n")
-		if text == "" {
-			text = stderrErrors(res.Stderr)
-		}
-		result = unitResult{exitCode: model.ExitError, errText: withFallback(text, "plan", res.ExitCode)}
+		result = planFailure(events, res)
 	default:
 		planned = true
 		result.exitCode = res.ExitCode
+		result.progress = held
 	}
 
 	raw, readErr := readGenerated(file)

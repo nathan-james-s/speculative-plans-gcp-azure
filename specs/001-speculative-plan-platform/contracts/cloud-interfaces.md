@@ -2,7 +2,7 @@
 
 The core depends only on these five interfaces. Each has an Azure, a GCP, and an in-memory
 implementation, and all three must pass the same contract test suite in
-`internal/cloud/iface` (`contracttest`). The signatures below are the ones in
+`internal/cloud/iface/contracttest/`. The signatures below are the ones in
 `internal/cloud/iface/iface.go`; responsibilities may not move across the boundary.
 
 ```go

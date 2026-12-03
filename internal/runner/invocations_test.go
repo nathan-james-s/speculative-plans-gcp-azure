@@ -90,6 +90,11 @@ func TestStateCheckedAndBackendSwitchedBeforeInit(t *testing.T) {
 	f := newFixture(t)
 	withState, noState := mixedUnits(f)
 	f.proc.before = func(_ context.Context, c Cmd) {
+		// The static tier (static.go) configures no backend and runs before
+		// the state checks.
+		if isStatic(c) {
+			return
+		}
 		if s := sub(c); s == "init" || s == "plan" {
 			_, err := os.Stat(filepath.Join(c.Dir, localBackendFile))
 			f.tr.add(fmt.Sprintf("%s:%s:local-backend=%v", s, filepath.Base(c.Dir), err == nil))
@@ -154,7 +159,8 @@ func countPrefix(events []string, prefix string) int {
 func TestEveryToolInvocation(t *testing.T) {
 	// Whether the subcommand can lock state, and so must carry -lock=false.
 	// `show` of a plan file and `providers schema` have no -lock option.
-	locks := map[string]bool{"init": true, "plan": true, "show": false, "providers": false}
+	// `validate` (the static tier, static.go) reads no state and takes no lock.
+	locks := map[string]bool{"init": true, "plan": true, "show": false, "providers": false, "validate": false}
 	for _, fast := range []bool{false, true} {
 		t.Run(fmt.Sprintf("fast=%v", fast), func(t *testing.T) {
 			f := newFixture(t)
@@ -217,6 +223,15 @@ func TestEveryToolInvocation(t *testing.T) {
 					t.Errorf("no subcommand: %s", line)
 					continue
 				}
+				if strings.HasPrefix(filepath.Base(envValue(c.Env, "TG_TF_PATH")), staticShimName) {
+					// The static tier's preparation (static.go): Terragrunt is
+					// asked for a plan and the stand-in starts nothing.
+					if !slices.Equal(tofuArgs, staticPrepareArgs()) {
+						t.Errorf("static preparation arguments: %s", line)
+					}
+					seen["terragrunt prepare-static"]++
+					continue
+				}
 				needsLockOff, known := locks[tofuArgs[0]]
 				if !known {
 					t.Errorf("subcommand %q is not classified in this test: %s", tofuArgs[0], line)
@@ -238,11 +253,19 @@ func TestEveryToolInvocation(t *testing.T) {
 			// Two Terragrunt units and two plain units, each: init, plan, show,
 			// providers schema; plus one render per Terragrunt unit, and one
 			// preparation before init (an init with the stand-in for OpenTofu,
-			// generated.go), with exactly the same arguments.
+			// generated.go), with exactly the same arguments. Before any of
+			// that, each unit's static check (static.go): for a Terragrunt
+			// unit one more preparation, then for every unit `tofu init
+			// -backend=false` and `tofu validate` in its root module.
 			want := map[string]int{
 				"terragrunt render": 2,
-				"terragrunt init":   4, "terragrunt plan": 2, "terragrunt show": 2, "terragrunt providers": 2,
-				"tofu init": 2, "tofu plan": 2, "tofu show": 2, "tofu providers": 2,
+				"terragrunt init":   4, "terragrunt prepare-static": 2, "terragrunt plan": 2, "terragrunt show": 2, "terragrunt providers": 2,
+				"tofu init": 2 + 4, "tofu plan": 2, "tofu show": 2, "tofu providers": 2, "tofu validate": 4,
+			}
+			for _, c := range f.proc.commands() {
+				if filepath.Base(c.Path) == "tofu" && sub(c) == "init" && isStatic(c) != slices.Contains(c.Args, "-backend=false") {
+					t.Errorf("an init of the static tier configures a backend: %v", c.Args)
+				}
 			}
 			for k, n := range want {
 				if seen[k] != n {
@@ -292,8 +315,8 @@ func TestIdentityContextOutlivesTools(t *testing.T) {
 	f.cfg.PolicyDir = policyDir
 	tools := 0
 	f.proc.before = func(_ context.Context, c Cmd) {
-		if sub(c) == "render" {
-			return // render runs before any credential is prepared
+		if sub(c) == "render" || isStatic(c) {
+			return // render and the static tier run before any credential is prepared
 		}
 		ctxs := id.contexts()
 		if len(ctxs) != 2 {

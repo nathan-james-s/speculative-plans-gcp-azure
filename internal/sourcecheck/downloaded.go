@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -55,8 +56,15 @@ type Downloaded struct {
 	// are checked as a package rooted at Root.
 	RootDownloaded bool
 	// Skip reports a file the platform wrote itself (rel is relative to Root),
-	// which is left out of the check. Nil skips nothing.
+	// which is left out of the check. Nil skips nothing. The shape rule's
+	// pass over the module tree (shapes) reads every OpenTofu file of each
+	// module directory whatever Skip says: a file left out here was checked
+	// before, but its declarations still decide what other files mean.
 	Skip func(rel string, data []byte) bool
+	// Tree, when set, is a directory that holds Root, under which local modules
+	// the root module calls may sit (the bundle's working copy). The shape
+	// rule's pass over the module tree reads them there. Empty means Root.
+	Tree string
 }
 
 // manifestRecord is one module in OpenTofu's manifest.
@@ -187,7 +195,9 @@ func CheckDownloaded(d Downloaded, catalog model.ApprovedCatalog) (Result, error
 		if err != nil {
 			return Result{}, err
 		}
-		out := rules.Run(rules.Input{Files: files, Catalog: catalog})
+		// The shape rule needs each module's callers, so it runs once over the
+		// whole tree below rather than per package.
+		out := rules.Run(rules.Input{Files: files, Catalog: catalog, SkipShapes: true})
 		for i := range out {
 			out[i].File = path.Join(p.root, out[i].File)
 		}
@@ -199,7 +209,119 @@ func CheckDownloaded(d Downloaded, catalog model.ApprovedCatalog) (Result, error
 			findings = append(findings, out...)
 		}
 	}
+	shaped, err := shapes(d, work, records)
+	if err != nil {
+		return Result{}, err
+	}
+	findings = append(findings, shaped...)
 	return Result{Findings: sortFindings(findings)}, nil
+}
+
+// shapes applies the shape rule (rules.Shapes) to the whole module tree of
+// the root module: its own directory and every module directory in the
+// manifest, downloaded or local, so that a module's count and dynamic blocks
+// are judged by what its callers pass it. A module directory outside the tree
+// can't be read; a module it calls is then judged as a root, by its own
+// declarations, and the bundle's check covered the local module itself.
+// Findings' paths are relative to d.Root.
+func shapes(d Downloaded, work string, records []manifestRecord) ([]apierr.Finding, error) {
+	tree := d.Tree
+	if tree == "" {
+		tree = d.Root
+	}
+	rootInTree, err := filepath.Rel(tree, d.Root)
+	if err != nil || !inside(filepath.ToSlash(rootInTree)) {
+		return nil, fmt.Errorf("sourcecheck: %s is not under %s", d.Root, tree)
+	}
+	rootInTree = filepath.ToSlash(rootInTree)
+	r, err := os.OpenRoot(tree)
+	if err != nil {
+		return nil, fmt.Errorf("sourcecheck: open %s: %w", tree, err)
+	}
+	defer r.Close()
+	dirOf := map[string]string{"": path.Join(rootInTree, work)}
+	for _, rec := range records {
+		if rec.Key == "" {
+			continue
+		}
+		dir := path.Clean(path.Join(rootInTree, work, strings.ReplaceAll(rec.Dir, `\`, "/")))
+		if path.IsAbs(rec.Dir) || !inside(dir) {
+			continue
+		}
+		dirOf[rec.Key] = dir
+	}
+	files := map[string][]byte{}
+	var total int64
+	read := map[string]bool{}
+	for _, dir := range dirOf {
+		if read[dir] {
+			continue
+		}
+		read[dir] = true
+		entries, err := fs.ReadDir(r.FS(), dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("sourcecheck: read module directory %s: %w", dir, err)
+		}
+		for _, e := range entries {
+			if !e.Type().IsRegular() || !rules.KindOf(e.Name()).IsTofu() {
+				continue
+			}
+			info, err := e.Info()
+			if err != nil {
+				return nil, err
+			}
+			if info.Size() > MaxFileSize {
+				continue // reported by the package check
+			}
+			if total += info.Size(); total > MaxTotalSize {
+				return nil, fmt.Errorf("sourcecheck: the module tree is larger than %d bytes", MaxTotalSize)
+			}
+			full := path.Join(dir, e.Name())
+			data, err := r.ReadFile(full)
+			if err != nil {
+				return nil, err
+			}
+			files[full] = data
+		}
+	}
+	calls := func(dir, name string) []string {
+		var out []string
+		for key, d := range dirOf {
+			if key == "" {
+				continue
+			}
+			parent, last, ok := cutLast(key, ".")
+			if !ok {
+				parent, last = "", key
+			}
+			if last == name && dirOf[parent] == dir {
+				out = append(out, d)
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+	out := rules.Shapes(rules.Input{Files: files, ModuleDirs: calls})
+	for i := range out {
+		out[i].File = relTo(rootInTree, out[i].File)
+	}
+	return out, nil
+}
+
+// relTo returns the clean slash path p, relative to the same root as dir,
+// as a path relative to dir.
+func relTo(dir, p string) string {
+	if dir == "." {
+		return p
+	}
+	rel, err := filepath.Rel(filepath.FromSlash(dir), filepath.FromSlash(p))
+	if err != nil {
+		return p
+	}
+	return filepath.ToSlash(rel)
 }
 
 // within returns the clean path p relative to the directory root, which holds

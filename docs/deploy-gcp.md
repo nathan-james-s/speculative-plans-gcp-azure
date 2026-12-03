@@ -5,8 +5,13 @@ Run job, in one project. This page covers a first deployment with the `minimal` 
 from an empty project to a first plan, and how to remove it again. For a long-lived
 deployment, read [deploy-production.md](deploy-production.md) as well.
 
-The root is [`deploy/gcp`](../deploy/gcp). Its own README has more detail on egress and on
-what destroy leaves behind.
+This page is for the person who deploys the platform, who needs Owner on the project. Read
+the [README](../README.md) first: it defines unit, workspace, plan identity, host, and
+caller, and shows how a run goes. After the first plan, [operations.md](operations.md)
+covers adding workspaces and credentials.
+
+The root, meaning the Terraform configuration you apply, is [`deploy/gcp`](../deploy/gcp).
+Its own README has more detail on egress and on what destroy leaves behind.
 
 ## What you get
 
@@ -43,7 +48,8 @@ its subscriber role on its own warm subscription in
   billing-account role.
 - A **billing account linked** to the project.
 - The **Service Usage** and **Cloud Resource Manager** APIs **already enabled**. The
-  preflight reads the project through them, so it cannot enable them itself; Terraform
+  preflight (the root's checks of the project and the deployer, which run at plan time)
+  reads the project through them, so it cannot enable them itself; Terraform
   enables every other API. Whether a new project has them on has not been checked, so if
   the plan reports either as disabled (or fails reading the project with an "API has not
   been used in project" error), enable both once and plan again:
@@ -105,6 +111,7 @@ project, so no platform identity needs a registry role. The two images are about
 inside the 0.5 GiB free storage.
 
 ```bash
+# from the repository root, signed in to gcloud as the deployer
 gcloud artifacts repositories create specplan --repository-format=docker \
   --location=us-central1 --labels=app=specplan --project <project>
 gcloud auth configure-docker us-central1-docker.pkg.dev
@@ -117,6 +124,11 @@ for i in planapi runner; do
     --format='value(image_summary.digest)'
 done
 ```
+
+`make images` builds for `linux/amd64` with the tool versions in `versions.env`, and tags
+the images with `REGISTRY` (`TAG` defaults to `dev`). Always set `REGISTRY` to your own
+repository: without it the images are tagged `localhost/specplan/planapi` and
+`localhost/specplan/runner`, which name no one's registry.
 
 Then set, by digest:
 
@@ -173,6 +185,10 @@ not tested.
 ## Variables
 
 Copy [`deploy/gcp/example.tfvars`](../deploy/gcp/example.tfvars) to `terraform.tfvars`.
+The example holds placeholder entries: a state bucket, a read scope, a third-party
+credential, a GitHub repository, and a service caller. Replace each with your own or delete
+it before you apply, because the root creates grants and records for every entry. It leaves
+`images` commented out, so set `images` as well.
 
 | Variable | Default | What it does |
 |---|---|---|
@@ -186,7 +202,7 @@ Copy [`deploy/gcp/example.tfvars`](../deploy/gcp/example.tfvars) to `terraform.t
 | `oauth_client_id`, `oauth_client_secret` | `""` | Optional Desktop OAuth client for developer sign-in, and its secret. See [Sign-in options](#sign-in-options). |
 | `admins` | `[]` | `google:<email>` principals, lowercase, who can see every run. `entra:` principals are refused on this host: it trusts no Entra issuer, so no token could ever become one. |
 | `workspaces` | `{}` | Map of workspace name to its settings; see below. |
-| `catalog` | see below | The approved catalog: `providers`, `module_sources`, `data_http_hosts`, `env_allowlist`, `data_source_allowlist` (`[]`; see below). `egress_destinations`: on the hardened profile, exact lowercase host names runners may reach on TCP 443 besides Google APIs (no wildcard, IP address, or port); on the minimal profile it must stay empty, because nothing would enforce it. |
+| `catalog` | see below | The approved catalog, the list of what units may use: `providers`, `module_sources`, `data_http_hosts`, `env_allowlist`, `data_source_allowlist` (`[]`; see below). `egress_destinations`: on the hardened profile, exact lowercase host names runners may reach on TCP 443 besides Google APIs (no wildcard, IP address, or port); on the minimal profile it must stay empty, because nothing would enforce it. |
 | `trusted_github_repositories` | `[]` | GitHub Actions callers (cloud agents): `{ owner_id, repository_id, workspace, operations }`; see [Callers](#callers). |
 | `service_callers` | `[]` | `{ principal, workspace, operations, runs_per_hour, max_concurrent }`; see [Callers](#callers). |
 | `rate_limits` | see [Callers](#callers) | `requests_per_minute` (120) and `max_concurrent_runs` (10) per caller; `service_max_concurrent_per_workspace` (3), unfinished service-caller runs per workspace; `workspace_max_concurrent_runs` (10, at most 100), which the service cap must stay below. |
@@ -197,7 +213,7 @@ Copy [`deploy/gcp/example.tfvars`](../deploy/gcp/example.tfvars) to `terraform.t
 | `deprivilege_default_service_accounts` | `true` | Remove Editor from the default compute service account. |
 | `preflight_owner_via_group` | `false` | Skip the direct-Owner check when Owner comes through a group. |
 | `deploy_sample_estate` | `false` | Adds the sample estate and its workspaces `payments-dev` and `network-prod`; see [The sample estate](#the-sample-estate). Off by default because its stand-in apply identity can write the sample state; turn it on in a scratch project only. |
-| `sample_estate_warm_runner` | `false` | With `deploy_sample_estate`: the warm runner for `payments-dev`, as the conformance suite's warm runner tests need; refused without the sample estate. See [The warm runner](#the-warm-runner). |
+| `sample_estate_warm_runner` | `false` | With `deploy_sample_estate`: the warm runner for `payments-dev`, as the warm runner tests of the conformance suite (the repository's tests that attack a live deployment, `make conformance-gcp`) need; refused without the sample estate. See [The warm runner](#the-warm-runner). |
 | `allow_gcloud_sign_in` | `true` | Accept developers' gcloud identity tokens. With `oauth_client_id` set and this left `true`, both are accepted; set `false`, with `oauth_client_id`, to accept only tokens issued to your own OAuth client. See [Sign-in options](#sign-in-options). |
 | `budget` | `null` | Refused unless `null`: a budget needs billing-account rights, which the root never asks for. Create one in Cloud Billing (Budgets & alerts), scoped to the project. |
 | `log_daily_cap_gb` | `1` | Refused unless left at 1: Cloud Logging has no ingestion cap a project can set. What the root does instead is `exclude_api_request_logs` and the separate audit log bucket; watch the project's ingestion metric, or create a budget in Cloud Billing. |
@@ -223,6 +239,9 @@ workspaces = {
 }
 ```
 
+A workspace name is 3 to 40 lowercase letters, digits, and hyphens, and a workspace needs at
+least one state location. `warm_runner_size` (`{ cpu, memory }`, by default 1 vCPU and
+`1Gi`) sets the warm runner's size.
 `module_source_allowlist` must stay empty: nothing enforces a per-workspace list, so the
 root refuses it. Put module sources in `catalog.module_sources`. An `azurerm` state location
 (`{ backend = "azurerm", account, container, prefix }`) is refused unless `azure_state` is
@@ -265,7 +284,8 @@ project viewer can read every object in a bucket that keeps its default policy
 
 **The catalog.** `catalog.providers` defaults to every provider in the runner image's
 mirror: `hashicorp/azurerm`, `azuread`, `google`, `random`, `null`, `time`, and `http`. A
-provider that is not listed is denied by the source check. Units must use exactly the
+provider that is not listed is denied by the source check (the check of a unit's code that
+the CLI runs before uploading and the runner runs again). Units must use exactly the
 provider versions in the mirror (`images/runner/providers.hcl`), for example
 `hashicorp/google` 8.12.0. The `login_config` output carries the catalog to the CLI, so its
 local check approves the same providers.
@@ -306,7 +326,10 @@ apply. See [decisions.md](decisions.md#data-sources-that-read-stored-content-or-
 **Tested how:** a service caller (a service account with `drift` in one workspace) called a
 GCP deployment with a Google ID token for the API URL and ran drift checks
 ([validation-gcp.md](validation-gcp.md#audit-copy-sweep-trigger-sign-in-switch-drift-and-generate-2026-11-21)).
-No real GitHub Actions job has called a deployment; `deploy/gcp/tests/` checks the
+On 2026-11-26 a service caller running `examples/drift-scheduler` in a Cloud Run job was
+refused by its hourly quota on the third check, and a real GitHub Actions job of a trusted
+repository planned as a cloud agent and was refused another workspace and `generate`
+([validation-gcp.md](validation-gcp.md#run-of-2026-11-26)). `deploy/gcp/tests/` checks the
 assignments offline.
 
 ## Deploy
@@ -434,6 +457,11 @@ that can't run `iac` can follow runs through the API's `/mcp` endpoint with thei
 See [mcp.md](mcp.md).
 
 ## First plan
+
+A plan needs real images (the `images_are_placeholders` output is `false`), your
+`google:<email>` among a workspace's `developers`, and a unit whose `gcs` backend is inside
+one of that workspace's state locations. The CLI finds the workspace from the unit's state
+location; if it can't, pass `--workspace <name>`.
 
 ```bash
 cd <your repository>/<unit>
@@ -654,7 +682,9 @@ with `azurerm` state.
    Apply. A check warns that the workspace has no Azure identity yet.
 2. Apply [`deploy/crosscloud/gcp-host-azure-state`](../deploy/crosscloud/gcp-host-azure-state)
    as an Owner of the Azure subscription, with this root's `crosscloud_inputs` output,
-   `subscription_id`, `location`, and, to refresh Azure resources, `read_scopes`:
+   `subscription_id`, `location`, and, to refresh Azure resources, `read_scopes`. The
+   commands start at the repository root and need `jq` and Azure credentials for that
+   subscription:
 
    ```bash
    (cd deploy/gcp && tofu output -json crosscloud_inputs) > crosscloud_inputs.json

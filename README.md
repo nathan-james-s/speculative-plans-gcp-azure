@@ -1,183 +1,94 @@
 # Speculative plans for OpenTofu and Terragrunt
 
 A self-hosted platform that runs real, read-only OpenTofu and Terragrunt plans of code that
-is not committed yet. A developer, or an AI agent working for one, runs `iac plan` in a unit
-directory; the working tree is uploaded, planned against real state and live infrastructure
-in your cloud, and the redacted plan streams back. Nobody who asks for a plan holds a
-credential that can read state, and the credential that does read state cannot apply,
-write state, or take a state lock.
+is not committed yet. It deploys into one Azure subscription or one GCP project. Apache-2.0.
 
-It deploys into one Azure subscription or one GCP project with one `terraform apply` (or
-`tofu apply`). Apache-2.0.
+## What it is
 
-Terms used below:
+[OpenTofu](https://opentofu.org) (an open-source fork of Terraform) and
+[Terragrunt](https://terragrunt.gruntwork.io) describe cloud infrastructure in code. Before a
+change is made, a **plan** shows what it would create, change, or destroy. A **speculative
+plan** is a plan run only to look at the answer: nothing can be applied from it.
+
+To be useful, a plan has to read the real **state** (the tool's record of what exists, which
+holds passwords and keys in cleartext) and ask the live cloud what is there. That is the
+problem this project works on. Developers, and the AI agents that now write infrastructure
+code for them, want a real plan of the change in front of them, before it is committed. But
+giving each of them a credential that can read state means handing out every secret in it,
+and the credentials that usually run plans can also apply.
+
+With this platform, a developer or an agent runs `iac plan` in a directory. The working tree
+is uploaded, checked, and planned inside your cloud account by a job whose identity can only
+read, and the plan comes back with secrets removed. Specifically:
+
+- **The person or agent who asks for a plan holds no cloud credential.** They hold a sign-in
+  token for the platform's API and nothing else.
+- **The identity that reads state cannot apply, write state, or take a state lock.** This is
+  set by the cloud roles it holds, not by a flag, so no submitted code can change it.
+- **Submitted code is treated as hostile.** It is checked against allowlists before any tool
+  runs, so it cannot run commands or download unapproved code, and everything sent back
+  passes through three layers of redaction.
+
+## What you can do with it
+
+- **Learn from it.** It is a complete, working example of running untrusted infrastructure
+  code safely on Azure Container Apps and on Cloud Run: per-team read-only identities,
+  static checks of HCL, redaction of plan output, token-based sign-in with no stored keys,
+  and an MCP server for agents. The design reasoning is written down
+  ([docs/security-model.md](docs/security-model.md), [docs/decisions.md](docs/decisions.md)),
+  and so is what broke when it met real clouds
+  ([docs/validation-azure.md](docs/validation-azure.md),
+  [docs/validation-gcp.md](docs/validation-gcp.md)).
+- **Try it on your laptop** in a few minutes, with no cloud account:
+  [the quick start below](#try-it-locally-in-five-minutes).
+- **Stand up a demo in your own cloud** with one `tofu apply` (or `terraform apply`),
+  including an optional sample estate to plan. Idle cost on the default profile is cents a
+  month. See [Deploy on Azure](#deploy-on-azure-the-short-path) and
+  [Deploy on GCP](#deploy-on-gcp-the-short-path).
+
+## Terms used on this page
 
 - **Unit**: one directory planned as one root module, a Terragrunt unit or a plain OpenTofu
   root.
 - **Workspace**: the isolation boundary. A set of state locations with exactly one read-only
   cloud identity (the **plan identity**) and one runner job. Typically one team and
-  environment.
+  environment. It is not an OpenTofu workspace.
+- **Runner**: the container job that runs Terragrunt and OpenTofu for one request, then exits.
 - **Host**: the cloud the platform runs in, Azure or GCP.
+- **Profile**: `minimal` (the default, near-zero idle cost) or `hardened` (adds network
+  isolation for a fixed monthly charge).
 - **Caller**: whoever asks for a plan: a developer, a local AI agent, a cloud AI agent, or a
-  service caller.
+  service caller such as a scheduled job.
+
+Every other term is in the [glossary](docs/glossary.md).
 
 ## Status
 
-No release has been published yet: you build the two images yourself (both deploy guides show
-how). "Built" is not the same as "run on a real cloud", so this section says which is which.
+This is a working project built by one owner, not a supported product. No release has been
+published yet, so you build the two container images yourself (both deploy guides show how).
 
-**Built and proven on real Azure and GCP deployments.** The conformance suite has attacked
-every guarantee on real deployments of both hosts and both profiles, from 2026-11-21 to
-2026-11-23. The latest on the minimal profile: Azure with the warm runner, a policy archive,
-and a workspace whose read scope is the platform's subscription, 403 attempts, of which 9
-were violated on the first run (one regression, Azure's create action also allowing appends,
-and three faults of the suite), each fixed and held on the re-runs; GCP with the warm runner
-and a policy archive, 384 attempts, of which 3 were violated on the first run (one regression
-and one fault of the suite, both fixed) and 1 on the re-run (one of 200 concurrent plans
-refused by Cloud Run's job run quota, which held when that test ran again after a quiet
-interval). Every run, its inconclusive attempts, and what
-earlier runs found and fixed: [docs/security-model.md](docs/security-model.md#guarantees-and-how-they-hold),
-[docs/validation-azure.md](docs/validation-azure.md),
-[docs/validation-gcp.md](docs/validation-gcp.md).
+- **Run on real clouds.** Deploying and destroying, planning, drift checks, configuration
+  generation, the warm runner, the hardened profile, and state in the other cloud have all
+  run on real Azure and GCP deployments, and so have the MCP tools, a service caller, and a
+  real GitHub Actions job calling a deployment. The conformance suite, which attacks each
+  guarantee on a live deployment, ran on both hosts and both profiles between 2026-11-20 and
+  2026-11-26. Its latest runs, on the hardened profile of each host on 2026-11-26, had 450
+  attempts on Azure and 427 on GCP, with none violated and none inconclusive. The violations
+  it found on earlier first runs were fixed, or traced to the test setup, and are recorded.
+- **Tested locally or offline only.** Among others: the check of downloaded modules, the
+  image mirror, the release workflow, the example GitHub workflow on its own events, and
+  drift checks of state in Azure from a GCP host.
+- **Not testable with the accounts used to build it.** Regions other than East US and
+  us-central1, and GCP controls that need an organization or a billing account.
 
-- Deploying with one apply, with Terraform and with OpenTofu, and destroying again; the
-  opt-in sample estate wired through each root (`deploy_sample_estate = true`, applied with
-  OpenTofu).
-- `iac plan` of one unit or all units (`--all`), Terragrunt units and plain OpenTofu roots,
-  with state in `azurerm` on the Azure host and `gcs` on the GCP host; units with no state;
-  same-workspace Terragrunt dependencies read from real state.
-- `iac drift` (refresh-only, full, and `--revision`) on the remote default branch's commit,
-  recorded per workspace with its uploader; a service caller with no checkout checking drift
-  on a recorded commit through the API; `iac units --revision`; and `iac generate`.
-- The guarantees: read-only plan identities (no lock, no state write), callers with no access
-  to state, secrets, or platform storage, the source check, the location rule, workspace and
-  runner isolation, redaction of a planted secret and a state-only secret in every encoding
-  across plan, both drift checks, and generate, 200 concurrent plans with an apply in the
-  middle, audit records, and access logs.
-- The deployment's separate copy of the audit log lines, and the audit record of each
-  caller's first read of a run's result (seen in the Azure audit lines).
-- The scheduled sweep trigger, whose identity can start a sweep and is refused runs, units,
-  and `/mcp`; a retention pass, which ran without error (nothing was old enough to delete);
-  and the record store's delete and scan, tested against the live record store. On Azure the
-  trigger alone finished a run nobody read while the API had no instance running.
-- Workspaces with per-workspace identities and prefix-scoped state in a shared container or
-  bucket; the sample estates in `examples/sample-estate/azure` and `examples/sample-estate/gcp`.
-- The permission check's rules (`tests/conformance/permcheck`), run inside the suite on both
-  hosts.
-- On GCP only: developer sign-in through gcloud, and `allow_gcloud_sign_in = false` refusing
-  gcloud tokens; the request-log exclusion; the plan-time refusal of an image Cloud Run can't
-  pull.
-- State in the other cloud, with federated short-lived tokens only (`deploy/crosscloud`).
-  Both directions have planned a repository with state in both clouds end to end on real
-  deployments, both units in one result and no key or secret for the other cloud anywhere.
-  A GCP host needs the hardened profile for this: its minimal profile's runners reach Google
-  APIs only, so `deploy/gcp` refuses `azure_state` there at plan time. The Entra token
-  exchange went through the hardened profile's name allowlist
-  ([docs/validation-gcp.md](docs/validation-gcp.md#azure-state-through-the-hardened-profile-2026-11-22)).
-  An Azure host did it on the minimal profile; the Azure hardened profile with GCP state has
-  not run. See [docs/spikes/gcp-to-azure.md](docs/spikes/gcp-to-azure.md) and
-  [docs/spikes/azure-to-gcp.md](docs/spikes/azure-to-gcp.md).
-  Drift checks of a unit whose state is in the other cloud have not run on a real deployment.
+Two limits to know before anything else: on the default profile, **Azure does not restrict
+what runners can connect to**, and **GCP runners can reach every Google API** (and nothing
+else, so only Google providers work there). Both are explained in
+[docs/security-model.md](docs/security-model.md#the-azure-minimal-egress-exception). Also,
+a run takes about a minute to start unless you pay for the optional warm runner.
 
-**Built, tested locally or offline only.** The full list, with the reason for each, is in the
-specification's
-[accepted gaps](specs/001-speculative-plan-platform/spec.md#accepted-gaps).
-
-- MCP for AI agents: the local server `iac mcp` and the remote endpoint `/mcp`, including the
-  `drift_check` and `start_full_drift` tools, tested with the official Go MCP SDK client and
-  the MCP Inspector against the local harness ([docs/mcp.md](docs/mcp.md)). On a real GCP
-  deployment every remote tool and the local `check_source`, `plan`, and `get_status` have
-  run as well; on a real Azure deployment, the remote tools and the local `plan` tool
-  (recorded as `local_agent`).
-- The downloaded-code check: every module `init` downloads, and every root Terragrunt
-  downloads, is source-checked before the unit is planned. The check of the files Terragrunt
-  generates, before `init`, has run on both hosts, but not yet in its current form for a
-  dependency whose `remote_state` generates its backend
-  ([docs/validation.md](docs/validation.md)).
-- A retention pass that actually deletes old records: the deletion is covered by the record
-  store's integration tests against the live stores and by the local harness, but no pass on a
-  real deployment has had anything old enough to delete. On GCP, the scheduler alone
-  finishing a run nobody read with no API instance alive (on Cloud Run the instance that
-  started the run outlived it).
-- `extra_read_actions` as an allowlist shared with the permission check: covered by offline
-  Terraform tests.
-- Entra ID browser and device-code sign-in, and sign-in through your own OAuth client on GCP,
-  have each run once on a real deployment, by the project's owner on 2026-11-23, and a plan
-  followed each. The first Entra sign-in found that the API refused every interactive user's
-  token; that is fixed ([docs/validation-azure.md](docs/validation-azure.md#interactive-sign-in-by-the-owner-2026-11-23)).
-- `image_mirror` on both hosts, GitHub Actions callers, Entra agent identities as service
-  callers, a service caller's run caps being reached, and the refusal of overlapping
-  shared-container prefixes on Azure: covered by `tofu test` / `terraform test` with mocked
-  providers and by unit tests.
-- Third-party credentials (only the sample estate's planted secret has been loaded on a real
-  deployment) and run time limits: tested on the local harness and in unit tests. The
-  plan-time warning for a credential mapped to a `TF_VAR_` name has run on Azure, and a plan
-  policy archive on both hosts (advisory and blocking on Azure, blocking on GCP).
-- The fixes of 2026-11-22 not yet run on a real deployment: on Azure the delete locks on the
-  hardened profile's audit data, the proxy size quota preflight, and the proxy VM's OS disk
-  tags; on both, the unit listing of a recorded commit that names only the workspace's own
-  units. (On Azure the custom reader for a read scope that contains the platform ran on
-  2026-11-23, and on both hosts the trusted proxy hop count and the cap on stored refusals of
-  a caller with no assignment; on GCP the hardened profile's protection of audit data from
-  `destroy` ran on 2026-11-24, and is now refused at plan time.)
-- Terraform for the live applies of the hardened profiles, the warm runner, and cross-cloud
-  state (they were applied with OpenTofu; the deploy tests applied the minimal profile with
-  both tools).
-- The release workflow (no version has been tagged), the daily permission-check workflow
-  (not connected to a deployment), and the weekly base image check.
-- Entra Agent ID (`enable_agent_id`, off by default): the blueprints, their principals, and
-  the agent identities were created on a real tenant on 2026-11-23, but no agent identity has
-  called a deployment: adding a credential to a blueprint needs a Graph permission the test
-  deployer does not hold.
-- What the accounts used to build the platform can't test: regions other than East US and
-  us-central1, token issuers other than GitHub's, OIDC sign-in for a deploy from CI, Azure
-  state in another subscription, and GCP controls that need an organization or a billing
-  account. The example cloud-agent workflow (`examples/github-cloud-agent`) and scheduled drift
-  caller (`examples/drift-scheduler`) are tested on the local harness only.
-
-**The hardened profile** is built on both hosts and has run the conformance suite on a real
-deployment of each ([validation-azure.md](docs/validation-azure.md),
-[validation-gcp.md](docs/validation-gcp.md#hardened-profile-2026-11-21)). Not run: the Azure
-default proxy VM size (the test subscription had no quota for it), the end-to-end checks
-beyond two CLI plans on Azure hardened, and GCP bucket IP filtering (it needs a role beyond
-Owner).
-
-Other limits to know before you start:
-
-- **On GCP, runners can reach every Google API, and no other host.** Only Google providers
-  work, and code that got past the source check could copy what its workspace's identity can
-  read to a bucket in another project. See
-  [docs/security-model.md](docs/security-model.md#the-gcp-minimal-exceptions).
-- **The Azure minimal profile does not restrict runner egress.** See
-  [docs/security-model.md](docs/security-model.md#the-azure-minimal-egress-exception).
-- **Placeholder images.** A default deployment runs public placeholder images that deploy but
-  do not plan, until you set `images` to your own build or a release
-  ([docs/releases.md](docs/releases.md)).
-- **One Container Apps environment per subscription** in the Azure subscriptions tested, and
-  the platform needs it. On Azure, state storage accounts must also be in the platform's
-  subscription today.
-- **Runs start slowly.** The CLI reports the run accepted within seconds of the command (0.7
-  to 1.1 s on Azure, 1.7 to 4.8 s on GCP), but the runner's own first line comes much later,
-  measured from the command: 27 to 59 s on Azure in 10 of 12 plans, 66 to 86 s on GCP. A
-  single-unit plan took 34 to 66 s on Azure and 79 to 97 s on GCP. Almost all of it is the
-  runner job starting. Two of the twelve timed Azure plans took 20 and 30 minutes: the
-  30-minute one was a CLI fault, since fixed; the 20-minute one waited for an execution
-  Container Apps had not marked finished, an [accepted limit](docs/decisions.md#accepted-limits). An optional warm runner,
-  which keeps a workspace's runner ready, is built on both hosts
-  (`workspaces.<name>.warm_runner`, off by default, a fixed monthly charge per workspace). On GCP
-  (about 33 USD a month at its default size; measured at a larger one) the runner's first
-  line came 3 to 8 seconds after the command, also after 10 minutes idle ([docs/deploy-gcp.md](docs/deploy-gcp.md#the-warm-runner)). On Azure
-  (about 24 USD a month) runs 5 minutes or more apart started 3 to 5 seconds after the
-  command; runs closer together often find the instance in its restart back-off, which
-  Container Apps lengthens up to 5 minutes, and the job serves them, every first line within
-  60 seconds ([docs/deploy-azure.md](docs/deploy-azure.md#the-warm-runner)). See
-  [docs/validation.md](docs/validation.md).
-- **Known limits found on real deployments**, such as `iac drift` being refused in a GitHub
-  `pull_request` workflow and a recorded commit staying usable after its uploader loses access,
-  are listed in [docs/decisions.md](docs/decisions.md#known-limits-found-on-real-deployments).
-
-The defaults that trade security for cost or convenience, and why, are in
-[docs/decisions.md](docs/decisions.md).
+The full list, item by item with links to the evidence, is in
+[docs/status.md](docs/status.md).
 
 ## How it works
 
@@ -189,11 +100,12 @@ caller ──token──▶ Plan API ──dispatch──▶ workspace runner jo
  iac CLI / MCP     records: workspaces, assignments, runs, audit
 ```
 
-1. The CLI bundles the repository, runs the source check locally, finds each unit's state
-   location, and asks the API which workspace owns it. It uploads only files the server has
+1. The CLI bundles the repository's infrastructure files, runs the source check (a static
+   check against allowlists) locally, finds each unit's state location, and asks the API
+   which workspace owns it. It uploads only files the server has
    not seen from this caller.
-2. The API checks the token, the caller's assignment to that workspace and operation, rate
-   limits and quotas; writes the run and an audit record; and starts that workspace's runner.
+2. The API checks the token, the caller's assignment (the record that lets this caller use
+   this operation in this workspace), rate limits and quotas; writes the run and an audit record; and starts that workspace's runner.
 3. The runner checks the bundle again, renders it, and denies the run unless every unit's
    real state location is registered to its own workspace. It plans with `-lock=false
    -input=false`, builds the plan text and a structured summary from plan data, redacts them,
@@ -211,7 +123,12 @@ Diagrams: [architecture](docs/diagrams/architecture.md),
   -input=false`, so a plan never waits for, takes, or breaks the lock your apply uses.
 - **Callers never see state or secrets.** Callers hold only an API token, with no role on
   state, secret stores, queues, or platform storage. Raw tool output is never streamed, and
-  every returned byte passes three redaction layers.
+  every returned byte passes three redaction layers. Code that would show a secret through
+  what redaction cannot hide, such as a `count` computed from one, is refused before it runs,
+  and so is a unit that would receive a dependency's sensitive output in a variable not
+  declared `sensitive = true`. A plan's errors are shown in full only from `tofu validate`,
+  which runs before any credential or state is in reach; a unit that fails after that shows
+  one line saying its details are withheld, since error text can quote a secret.
 - **Submitted code is untrusted.** A fail-closed allowlist check runs before any Terragrunt or
   OpenTofu command. Providers come only from a mirror inside the runner image. A workspace
   named by a caller is only a claim; the runner checks the real state location.
@@ -230,7 +147,12 @@ No cloud account needed. This runs the real Plan API with in-memory stores, the 
 and the real runner pipeline with the tools on your machine, against the local sample estate.
 That estate has a planted secret in its state and in its credential store.
 
-You need Go 1.27, OpenTofu, Terragrunt, conftest, and gitleaks on your `PATH`, and git.
+You need git, Go, OpenTofu, Terragrunt, conftest, and gitleaks on your `PATH`, at the
+versions in [`versions.env`](versions.env) or close to them. With Homebrew:
+`brew install go opentofu terragrunt conftest gitleaks`.
+
+[docs/getting-started.md](docs/getting-started.md) is the same demo as a walkthrough: it
+explains each line of output, shows the checks refusing things, and says how to clean up.
 
 ```bash
 # terminal 1, in the repository root: the Plan API on 127.0.0.1:8080
@@ -283,30 +205,37 @@ code is 2 (changes). Also try:
 To try the MCP servers against the same harness, see
 [docs/mcp.md](docs/mcp.md#inspect-it-yourself).
 
-`make e2e-local` runs the same scenarios as an automated suite.
+`make e2e-local` runs the same scenarios as an automated suite. Stop the API with Ctrl-C;
+it kept everything in memory.
 
 ## Deploy on Azure: the short path
 
-Full guide: [docs/deploy-azure.md](docs/deploy-azure.md). You need Owner on a subscription
-and the right to register applications. Measured applies took 5 to 20 minutes, most of it
-creating the Container Apps environment.
+Full guide: [docs/deploy-azure.md](docs/deploy-azure.md); follow it for a first deployment,
+because the steps below leave out the detail. You need Owner on a subscription and the right
+to register applications in its Entra ID tenant, plus the Azure CLI, Docker (to build the
+images), and OpenTofu or Terraform. Measured applies took 5 to 20 minutes, most of it creating
+the Container Apps environment.
 
 1. Build the images and push them to a container registry in the subscription
    ([Images](docs/deploy-azure.md#images)), or, once a release exists, use its digests
    ([docs/releases.md](docs/releases.md)).
 2. `cd deploy/azure && cp example.tfvars terraform.tfvars`, then set `subscription_id`,
    `tenant_id`, `location`, `images`, `image_registry` (for your own registry), `admins`, and
-   one workspace with your state location and your `entra:<object id>` as a developer.
+   one workspace with your state location and your `entra:<object id>` as a developer. With
+   no infrastructure of your own to plan, set `deploy_sample_estate = true` instead of a
+   workspace ([The sample estate](docs/deploy-azure.md#the-sample-estate)).
 3. `tofu init && tofu apply` (or `terraform`).
 4. `(cd deploy/azure && tofu output -json login_config) > login.json`, then
    `bin/iac login --from login.json`. That also saves the deployment's approved catalog for
    the CLI's local check.
 5. Run `iac plan` in a unit.
+6. When you are done with a demo, `tofu destroy` ([Destroy](docs/deploy-azure.md#destroy)).
 
 ## Deploy on GCP: the short path
 
-Full guide: [docs/deploy-gcp.md](docs/deploy-gcp.md). You need `roles/owner` on a project with
-billing linked. The measured applies took 6 to 7 minutes, most of it waiting for IAM grants to
+Full guide: [docs/deploy-gcp.md](docs/deploy-gcp.md); follow it for a first deployment. You
+need `roles/owner` on a project with billing linked, plus the gcloud CLI, Docker (to build
+the images), and OpenTofu or Terraform. The measured applies took 6 to 7 minutes, most of it waiting for IAM grants to
 propagate, and a first plan came about 12 minutes after creating the image registry
 ([docs/validation.md](docs/validation.md#gcp-host)).
 
@@ -315,16 +244,20 @@ propagate, and a first plan came about 12 minutes after creating the image regis
    `image_mirror = true`: Cloud Run cannot pull from `ghcr.io` ([docs/releases.md](docs/releases.md)).
 2. `cd deploy/gcp && cp example.tfvars terraform.tfvars`, then set `project_id`, `region`,
    `images`, `admins`, and one workspace with your state bucket and prefix and your
-   `google:<email>` as a developer.
+   `google:<email>` as a developer. With no infrastructure of your own to plan, set
+   `deploy_sample_estate = true` instead of a workspace
+   ([The sample estate](docs/deploy-gcp.md#the-sample-estate)).
 3. `tofu init && tofu apply` (or `terraform`).
 4. `gcloud auth login`, `(cd deploy/gcp && tofu output -json login_config) > login.json`
    (`login_config` is a sensitive output on GCP, so `-json` is needed to see it), then
    `bin/iac login --from login.json`.
 5. Run `iac plan` in a unit.
+6. When you are done with a demo, `tofu destroy` ([Destroy](docs/deploy-gcp.md#destroy)).
 
 ## The CLI
 
-Build it with `make build` (or `go build -o bin/ ./cmd/iac`).
+`iac` is the command-line tool callers use. Build it with `make build` (or
+`go build -o bin/ ./cmd/iac`). `iac help` prints the commands.
 
 | Command | What it does |
 |---|---|
@@ -378,18 +311,25 @@ outputs.
 
 ## AI agents
 
-`iac mcp` serves MCP tools over stdio so a coding agent can check and plan its own changes as
-the signed-in developer; its runs are recorded as `local_agent`. The Plan API also serves
-MCP at `/mcp` for agents that can't run `iac`, such as cloud agents: they can follow runs,
-list units, and start a full drift check of a commit they uploaded, but no remote tool accepts
-code. Plan output is marked as data the agent must
-not take instructions from. Tools, setup, and how to inspect them:
+MCP (the Model Context Protocol) is how AI agents call tools. `iac mcp` serves MCP tools
+over stdio so a coding agent can check and plan its own changes as the signed-in developer;
+its runs are recorded as `local_agent`. The Plan API also serves MCP at `/mcp` for agents
+that can't run `iac`, such as cloud agents: they can follow runs, list units, and start a
+full drift check of a commit already recorded for the workspace, but no remote tool accepts
+code. Plan output is marked as data the agent must not take instructions from. Tools, setup, and how to inspect them:
 [docs/mcp.md](docs/mcp.md).
 
 ## Documentation
 
+Read in this order if you are new: the [walkthrough](docs/getting-started.md), the
+[architecture diagram](docs/diagrams/architecture.md), the
+[security model](docs/security-model.md), then one deploy guide.
+
 | Document | For |
 |---|---|
+| [docs/getting-started.md](docs/getting-started.md) | A first speculative plan on your own machine, explained line by line, and how to repeat it on a cloud |
+| [docs/glossary.md](docs/glossary.md) | Every term the documentation uses |
+| [docs/status.md](docs/status.md) | What has run on a real cloud, what is tested offline only, and the limits to know |
 | [docs/deploy-azure.md](docs/deploy-azure.md) | Deploying on Azure: rights, variables, images, sign-in, the Agent ID switch, destroy |
 | [docs/deploy-gcp.md](docs/deploy-gcp.md) | Deploying on GCP: rights, variables, images, the sign-in options, destroy |
 | [docs/deploy-production.md](docs/deploy-production.md) | A dedicated account, a remote backend, keyless CI deploys, a narrower deployer role, granting read access, logging state access |
@@ -412,10 +352,12 @@ cmd/            iac (CLI and local MCP server), planapi (Plan API), runner
 internal/       shared Go packages: cli, api, auth, authz, bundle, sourcecheck, locate, runner,
                 redact, summary, mcp, cloud/{azure,gcp,memory}
 deploy/         one Terraform/OpenTofu root per host: azure, gcp; crosscloud, the optional
-                roots that let one host read state in the other cloud
+                roots that let one host read state in the other cloud; crosssub, the optional
+                root that grants an Azure host read access to state in another subscription
 modules/        azure-platform, azure-workspace, gcp-platform, gcp-workspace; azure-hardened,
                 gcp-hardened (the hardened profile); azure-agent-id (Entra Agent ID callers);
-                read-actions (the extra read actions allowlist); sample-estate-azure,
+                read-actions (the extra read actions allowlist); azure-state-read (read
+                access to Azure state in another subscription); sample-estate-azure,
                 sample-estate-gcp
 images/         Dockerfiles for planapi and runner; the runner's provider mirror list
 policies/plan/  the starter plan policy (Rego) and its tests

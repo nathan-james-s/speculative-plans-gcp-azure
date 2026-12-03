@@ -33,6 +33,15 @@ type Input struct {
 	// (see datasources.go) but that this platform allows: the catalog's
 	// data_source_allowlist.
 	DataSourceAllowlist []string
+	// SkipShapes leaves out the shape rule (shape.go). The check of a
+	// downloaded package sets it: it sees only that package, and the runner
+	// applies the rule to the whole module tree instead (Shapes).
+	SkipShapes bool
+	// ModuleDirs, when set, resolves a module call (the calling module's
+	// directory and the call's name) to the directories of the modules it
+	// calls, from OpenTofu's module manifest. Shapes uses it; nil resolves
+	// local sources by path.
+	ModuleDirs func(dir, name string) []string
 
 	// root replaces the random virtual root; tests use it to show that no verdict
 	// depends on the root's text.
@@ -58,6 +67,9 @@ func Run(in Input) []apierr.Finding {
 		}
 	}
 	b.checkTerragrunt()
+	if !in.SkipShapes {
+		b.checkShapes()
+	}
 	return b.report.sorted()
 }
 
@@ -69,10 +81,22 @@ type bundle struct {
 	vroot   string
 	report  report
 	modules map[string]*module
+	dirs    map[string]bool // the bundle's directories; see hasDir
 
 	approvedProviders map[string]bool
 	envAllowed        map[string]bool
 	dataAllowed       map[string]bool
+
+	// For the shape rule (shape.go): files generate blocks write, Terragrunt
+	// inputs by unit, and each unit's root module directories.
+	generated  []shapeGenerated
+	unitInputs []tgInputs
+	unitRoots  map[string]map[string]bool
+
+	// For the dependency outputs rule (depoutputs.go): every Terragrunt file's
+	// structure, and which files read dependency outputs.
+	tgInfo  map[string]*tgInfo
+	hasDeps map[string]bool
 }
 
 func newBundle(in Input) *bundle {
@@ -91,6 +115,7 @@ func newBundle(in Input) *bundle {
 		vroot:             vroot,
 		report:            report{vroot: vroot},
 		modules:           map[string]*module{},
+		unitRoots:         map[string]map[string]bool{},
 		approvedProviders: map[string]bool{builtinProvider: true},
 		envAllowed:        setOf(in.Catalog.EnvAllowlist...),
 		dataAllowed:       setOf(append(append([]string{}, in.Catalog.DataSourceAllowlist...), in.DataSourceAllowlist...)...),
