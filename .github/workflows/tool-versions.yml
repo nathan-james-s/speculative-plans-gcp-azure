@@ -1,0 +1,79 @@
+# Tool version check: every week, and on demand, compare the OpenTofu and
+# Terragrunt versions pinned in versions.env with the stable releases published
+# upstream. It changes nothing in the repository: to take an update, run
+# `make bump-tools`, run the tests, and open a pull request, which CI and the
+# next release then build.
+#
+# Two jobs:
+#   pins    fails, with a table in the summary, when a newer patch release of a
+#           pinned minor version is published. A newer minor or major version is
+#           a warning only: moving to it is a decision (make bump-tools
+#           BUMP_FLAGS=--latest).
+#   latest  moves the pins to the newest stable releases in its own checkout only
+#           and runs the tests with those tools, so a release that breaks the
+#           platform, or the `iac` command on a developer's machine, is known
+#           before anyone takes it. It is skipped when the pins are the newest
+#           releases already.
+#
+# Dependabot cannot do this: the versions and their checksums are lines of
+# versions.env, not a manifest it can read.
+name: tool-versions
+on:
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare the pinned versions with the published releases
+        run: make bump-tools BUMP_FLAGS=--check
+
+  latest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Move the pins to the newest stable releases, in this checkout only
+        id: bump
+        run: |
+          make bump-tools BUMP_FLAGS=--latest
+          if git diff --quiet -- versions.env; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "The pins are the newest stable releases: nothing to try." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "Trying these pins:"
+              echo '```diff'
+              git diff --unified=0 -- versions.env
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Load pinned versions
+        if: steps.bump.outputs.changed == 'true'
+        run: grep -v '^#' versions.env >> "$GITHUB_ENV"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.bump.outputs.changed == 'true'
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - name: Install the tools at the new pins (checked against the new checksums)
+        if: steps.bump.outputs.changed == 'true'
+        run: make ci-tools
+      - name: Provider mirror for the tests (checked against providers.lock.hcl)
+        if: steps.bump.outputs.changed == 'true'
+        run: make provider-mirror PROVIDER_MIRROR="$RUNNER_TEMP/provider-mirror"
+      - name: Tests with the newest tools, the real tools and the provider mirror required
+        if: steps.bump.outputs.changed == 'true'
+        env:
+          SPECPLAN_REQUIRE_TOOLS: "1"
+          SPECPLAN_REQUIRE_PROVIDER_MIRROR: "1"
+        run: SPECPLAN_PROVIDER_MIRROR="$RUNNER_TEMP/provider-mirror" go test -race ./...

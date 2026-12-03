@@ -417,6 +417,29 @@ those versions, change its `*_SHA256_LINUX_AMD64` and `*_SHA256_LINUX_ARM64` lin
 that checksum file. Plans should use the same OpenTofu and Terragrunt versions as your
 CI/CD, so a speculative plan matches what your pipeline would produce.
 
+For OpenTofu and Terragrunt, `make bump-tools` does this for you. It finds the newest patch
+release of the minor version each is pinned at and rewrites the version, both checksums, and
+for Terragrunt the licence checksum, from the files published with the release:
+
+```bash
+make bump-tools                       # newest patch of the pinned minor versions
+make bump-tools BUMP_FLAGS=--latest   # newest stable release of all, a new minor included
+make bump-tools BUMP_FLAGS=--check    # change nothing; fail when a pin is behind
+```
+
+It changes `versions.env` only. Run the tests before you build images from it
+(`SPECPLAN_REQUIRE_TOOLS=1 go test -race ./...` with the new versions on your `PATH`, and
+`make runner-smoke`): a tool release can change behaviour the source check and the runner
+rely on, and the tests that run the real tools are what shows it. A weekly workflow
+(`.github/workflows/tool-versions.yml`) runs the check and fails, changing nothing, when a
+newer patch release is published; it also runs the tests once with the newest stable
+releases of all, so you know whether an update is safe before you take it.
+
+The `iac` command runs Terragrunt on the caller's own machine to find a unit's state
+location, with whatever version is installed there. The versions in `versions.env` are the
+ones the tests run; the weekly workflow is how a newer release that breaks the command is
+noticed. When that local step fails, `iac` reports Terragrunt's failure for the unit.
+
 Both images carry the licence texts of what they contain, in `/usr/share/licenses/specplan`:
 this repository's `LICENSE` and `NOTICE`, the Go standard library's licence (`go/`), the
 licence files of every Go module linked into the binary (`go-modules/`, listed in
@@ -424,8 +447,9 @@ licence files of every Go module linked into the binary (`go-modules/`, listed i
 gitleaks (`tools/`); git's is Debian's `/usr/share/doc/git/copyright`. OpenTofu's, conftest's,
 and gitleaks' come from the release archives checked above. Terragrunt's release is a bare
 binary, so the build fetches `LICENSE.txt` from its repository at the version's tag and
-checks it against `TERRAGRUNT_LICENSE_SHA256`; when you change `TERRAGRUNT_VERSION`, check
-that file at the new tag and update the pin if it changed. The build fails if any licence
+checks it against `TERRAGRUNT_LICENSE_SHA256`; when you change `TERRAGRUNT_VERSION` by hand,
+check that file at the new tag and update the pin if it changed (`make bump-tools` updates
+it, so read the diff: a changed pin means the licence text changed). The build fails if any licence
 file is missing, and `make runner-smoke` checks them in both built images.
 
 To change a version, edit `versions.env` in your copy of the repository and rebuild:

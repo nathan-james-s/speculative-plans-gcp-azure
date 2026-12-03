@@ -231,3 +231,13 @@ CI_TOOLS ?=
 .PHONY: ci-tools
 ci-tools:
 	sh .github/scripts/install-tools.sh $(CI_TOOLS_DIR) $(CI_TOOLS)
+
+# Moves the OpenTofu and Terragrunt pins in versions.env to the newest patch
+# release of the minor version each is pinned at, with the checksums published
+# with the release. BUMP_FLAGS=--latest moves to the newest stable release of
+# all; BUMP_FLAGS=--check only reports, and fails when a pin is behind. Run the
+# tests afterwards: a tool release can change behaviour the guarantees rely on.
+BUMP_FLAGS ?=
+.PHONY: bump-tools
+bump-tools:
+	sh .github/scripts/bump-tools.sh $(BUMP_FLAGS)

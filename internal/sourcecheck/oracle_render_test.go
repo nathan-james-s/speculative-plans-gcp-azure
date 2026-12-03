@@ -62,7 +62,7 @@ func TestRootOraclesAreRealInTerragrunt(t *testing.T) {
 				t.Fatalf("git init: %v: %s", err, out)
 			}
 			cmd := exec.CommandContext(ctx, bin, "render", "--format", "json", "--no-dependency-outputs", //nolint:gosec // terragrunt from PATH in a test
-				"--non-interactive", "--no-color", "--no-hooks", "--no-auto-init")
+				"--non-interactive", "--no-color", "--no-auto-init")
 			cmd.Dir = root
 			cmd.Env = env
 			out, err := cmd.Output()
