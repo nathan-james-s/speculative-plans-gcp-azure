@@ -148,7 +148,7 @@ func renderJSON(t *testing.T, bin, root, unit string) []byte {
 	defer cancel()
 	home := t.TempDir()
 	cmd := exec.CommandContext(ctx, bin, "render", "--format", "json", "--no-dependency-outputs", //nolint:gosec // terragrunt from PATH in a test
-		"--non-interactive", "--no-color", "--no-hooks", "--no-auto-init")
+		"--non-interactive", "--no-color", "--no-auto-init")
 	cmd.Dir = filepath.Join(root, filepath.FromSlash(unit))
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CACHE_HOME=" + filepath.Join(home, "cache")}
 	out, err := cmd.Output()

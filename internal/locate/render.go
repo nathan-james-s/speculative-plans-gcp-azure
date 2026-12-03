@@ -30,10 +30,16 @@ type ExecRenderer struct {
 }
 
 // RenderArgs are the arguments ExecRenderer passes to terragrunt.
+//
+// Only flags that render itself acts on are listed. Terragrunt used to accept
+// every flag of `run` on render and ignore the ones that apply only to a run
+// (--no-hooks, --no-stack-generate); newer releases refuse them. Render runs no
+// hooks and generates no stack, so leaving them out changes nothing, and the
+// list works with releases on both sides of that change.
 var RenderArgs = []string{
 	"render", "--format", "json", "--no-dependency-outputs",
 	"--non-interactive", "--no-color", "--log-format", "json",
-	"--no-hooks", "--no-stack-generate", "--no-auto-init",
+	"--no-auto-init",
 }
 
 // Render implements Renderer.

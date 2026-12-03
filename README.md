@@ -368,7 +368,7 @@ examples/       sample-estate/{local,azure,gcp,mixed}: the local harness's estat
 tests/          source-check corpus, conformance suite and permission check, local
                 end-to-end suite and deploy tests, consistency checks
 .github/        CI, the release workflow, the daily permission check, the weekly base image
-                check
+                and tool version checks
 versions.env    every tool version, in one place
 ```
 
