@@ -1,0 +1,17 @@
+# Exceptions to the release workflow's image scan (.github/workflows/release.yml),
+# which otherwise stops a release on any critical finding. Each entry names one
+# vulnerability in one file of one image, says why it is accepted, and expires:
+# after expired_at the scan reports it again and the release stops until the
+# entry is removed or renewed. docs/decisions.md records each exception.
+vulnerabilities:
+  # The gitleaks release binary is built upstream with a Go toolchain that has
+  # this crypto/tls defect (certificate validation during TLS session
+  # resumption). No gitleaks release built with a fixed toolchain exists. The
+  # runner starts gitleaks only as `gitleaks dir` on a local directory of plan
+  # output, so it opens no TLS connection. Remove this entry when the image's
+  # gitleaks is built with a fixed Go toolchain, upstream or from source.
+  - id: CVE-2025-68121
+    paths:
+      - "usr/local/bin/gitleaks"
+    statement: "Go standard library inside the upstream gitleaks binary; the runner uses gitleaks for a local scan only and it makes no TLS connection."
+    expired_at: 2027-03-01

@@ -213,7 +213,9 @@ jobs:
             GITLEAKS_SHA256_LINUX_ARM64=${{ env.GITLEAKS_SHA256_LINUX_ARM64 }}
             TERRAGRUNT_LICENSE_SHA256=${{ env.TERRAGRUNT_LICENSE_SHA256 }}
       # A critical finding, fixed upstream or not, fails the job here, so the image
-      # is never attested, signed, or tagged, and nothing is released.
+      # is never attested, signed, or tagged, and nothing is released. The only
+      # findings let through are the ones listed, each for one file and with an
+      # expiry date, in .trivyignore.yaml.
       - name: Scan image for vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         env:
@@ -225,6 +227,7 @@ jobs:
           vuln-type: os,library
           severity: CRITICAL
           ignore-unfixed: false
+          trivyignores: .trivyignore.yaml
           exit-code: "1"
           format: table
       - name: Attest build provenance
