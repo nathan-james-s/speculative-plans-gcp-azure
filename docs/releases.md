@@ -24,7 +24,10 @@ version tag (`v*`) is pushed on a commit of the default branch:
 
 Before anything is published the workflow builds and tests the tagged commit. Each image is
 pushed by digest only, scanned for critical vulnerabilities (any critical finding, fixed
-upstream or not, stops the release), given a build provenance attestation, and signed with
+upstream or not, stops the release, except the ones listed in
+[`.trivyignore.yaml`](../.trivyignore.yaml), each for one file, with its reason and an expiry
+date; see [decisions.md](decisions.md#scan-exceptions-in-a-release)), given a build
+provenance attestation, and signed with
 Sigstore keyless signing; only then does the version tag point at it. The CLI binaries get a
 provenance attestation too. The release notes list both image digests.
 

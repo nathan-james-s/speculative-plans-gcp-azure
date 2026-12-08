@@ -1694,6 +1694,30 @@ The run of 2026-11-26 on both hosts found these:
 - **How to change it.** Edit `versions.env` (with the matching checksum line for a tool CI
   downloads), then rebuild the images.
 
+### Scan exceptions in a release
+
+- **Default.** The release workflow scans both images and stops on any critical
+  vulnerability. [`.trivyignore.yaml`](../.trivyignore.yaml) lists the exceptions. Each names
+  one vulnerability in one file, gives the reason, and has an expiry date, after which the
+  scan reports it again and the release stops. A test
+  (`tests/consistency/scanexceptions_test.go`) fails on an entry without a file, a reason, or
+  an expiry date, or one that is not listed here. One exception is in force:
+  - `CVE-2025-68121` in `usr/local/bin/gitleaks` of the runner image, until 2027-03-01. It
+    is a defect in the Go standard library's TLS session resumption, and the gitleaks release
+    binary is built upstream with an affected Go toolchain. No gitleaks release built with a
+    fixed toolchain exists. The runner starts gitleaks only to scan a local directory of plan
+    output (`gitleaks dir`), which opens no TLS connection.
+- **Why.** Without the exception no release can be published until gitleaks publishes a new
+  build, and the affected code is not used.
+- **Cost or risk.** The released runner image contains a binary a scanner reports as
+  critically vulnerable; your own scanner will report it too. The reasoning rests on how the
+  runner calls gitleaks today: a change that made gitleaks open a TLS connection would make
+  the defect reachable.
+- **How to change it.** Remove the entry once the image's gitleaks is built with a fixed Go
+  toolchain: a newer gitleaks release (`GITLEAKS_VERSION` in `versions.env`), or gitleaks
+  built from source in the image build. To refuse the exception in your own build, delete the
+  entry and the release stops at the scan.
+
 ### One Terraform and OpenTofu floor
 
 - **Default.** Every root and module declares `required_version = ">= 1.13"`, and the
