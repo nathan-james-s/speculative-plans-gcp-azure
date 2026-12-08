@@ -800,9 +800,9 @@ repository):
   owning the platform's applications is not enough. The owner decided on
   2026-11-27 not to grant that tenant-wide permission for the test run. The same check passes from the deployer's sign-in inside the
   conformance suite. Closed by the example workflow on the default branch of a repository a
-  deployment trusts, and, on Azure, by that Graph permission. The release workflow and the
-  weekly base image check have not run either: no release has been tagged, and no run of
-  the scheduled check is recorded.
+  deployment trusts, and, on Azure, by that Graph permission. The release workflow ran for
+  `v0.1.0` on 2026-12-08 and the weekly base image check runs on its schedule; what is left
+  is a real deployment that runs the release images.
 - **The Azure hardened profile at its default proxy size** (`Standard_B2pts_v2`), and so
   the profile's idle cost within the limit of SC-008. The test subscription has no quota for
   any burstable family; self-service requests were refused, and the owner decided not to

@@ -84,10 +84,10 @@ the right to set IAM there, because the root creates the grants. See
   Docker to build images; the Google Cloud CLI (`gcloud`).
 - **Images.** The default images are public Google sample images that prove the
   infrastructure deploys but do not run plans; the `images_are_placeholders` output says
-  `true` while they are in use. Use release images once a release is published: on GCP they
+  `true` while they are in use. Set `images` to the digests of a release: on GCP they
   need `image_mirror = true`, because Cloud Run cannot pull from `ghcr.io`
-  ([releases.md](releases.md)). Until then, build the images and push them to Artifact
-  Registry (next section).
+  ([releases.md](releases.md)). Or build the images and push them to Artifact Registry
+  (next section).
 - **State buckets** need uniform bucket-level access, because a workspace's access to a
   prefix is a managed folder. If anything in the bucket's project holds `roles/viewer`,
   remove the `projectViewer` members from the bucket's `roles/storage.legacyBucketReader`
@@ -104,9 +104,10 @@ the right to set IAM there, because the root creates the grants. See
 
 ## Images
 
-The release workflow builds, scans, attests, and signs both images on a version tag. Until a
-release exists, build them and push them to an Artifact Registry repository in the same
-project. Cloud Run pulls with its own service agent, which can read every repository in its
+The release workflow builds, scans, attests, and signs both images on a version tag
+([releases.md](releases.md)); the first release, `v0.1.0`, is a pre-release, and no real
+deployment has run its images yet. To build them yourself instead, push them to an Artifact
+Registry repository in the same project. Cloud Run pulls with its own service agent, which can read every repository in its
 project, so no platform identity needs a registry role. The two images are about 0.36 GB,
 inside the 0.5 GiB free storage.
 

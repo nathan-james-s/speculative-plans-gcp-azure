@@ -346,7 +346,7 @@ Prices are list prices, mostly East US / us-central1, and are estimates.
   through `image_mirror` (an Artifact Registry remote repository for `ghcr.io`, same digest,
   no fixed charge) or a copy in Artifact Registry. On Azure `image_mirror` is an optional
   cache (ACR Basic, about 5.07 USD a month). See docs/releases.md.
-- **Status**: no release has been published yet; the mirror is validated offline only.
+- **Status**: `v0.1.0` is published as a pre-release (2026-12-08); the mirror is validated offline only.
 
 ## Cross-cloud
 

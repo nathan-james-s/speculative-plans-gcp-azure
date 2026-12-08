@@ -76,8 +76,12 @@ published yet, so you build the two container images yourself (both deploy guide
   attempts on Azure and 427 on GCP, with none violated and none inconclusive. The violations
   it found on earlier first runs were fixed, or traced to the test setup, and are recorded.
 - **Tested locally or offline only.** Among others: the check of downloaded modules, the
-  image mirror, the release workflow, the example GitHub workflow on its own events, and
-  drift checks of state in Azure from a GCP host.
+  image mirror, the example GitHub workflow on its own events, and drift checks of state in
+  Azure from a GCP host.
+- **Released, not yet deployed from the release.** `v0.1.0` is published as a pre-release:
+  both images, scanned, attested, and signed, and the `iac` command for five platforms
+  ([docs/releases.md](docs/releases.md)). Every real deployment so far ran images built from
+  source; none has run the release images.
 - **Not testable with the accounts used to build it.** Regions other than East US and
   us-central1, and GCP controls that need an organization or a billing account.
 

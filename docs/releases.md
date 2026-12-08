@@ -6,8 +6,10 @@ API) and `runner` (the job that runs each plan). Read the [README](../README.md)
 deploy guides ([Azure](deploy-azure.md#images), [GCP](deploy-gcp.md#images)) say where the
 `images` variable goes.
 
-The project publishes release images so that adopters do not have to build anything. **No
-release has been published yet.** Until one is, build the images yourself
+The project publishes release images so that adopters do not have to build anything. **The
+first release, `v0.1.0`, is a pre-release** (2026-12-08): its images and binaries are built,
+scanned, attested, and signed like any release, but no real deployment has run them yet
+([How far this is tested](#how-far-this-is-tested)). You can also build the images yourself
 ([operations.md](operations.md#custom-images)); everything below about using them applies to
 your own images too, except the verification step.
 
@@ -99,12 +101,19 @@ are deployed.
 
 ## How far this is tested
 
-The release workflow has not run yet, because no version has been tagged. The image mirror on
-both hosts is validated offline only, with mocked providers: whether the Azure cache and the
-GCP remote repository serve the images to Container Apps and Cloud Run has not been tried on
-a real deployment. Every real deployment so far used images built from source and pushed to a
-registry in the same account ([validation-azure.md](validation-azure.md),
-[validation-gcp.md](validation-gcp.md)).
+The release workflow ran for `v0.1.0`: it tested the tagged commit, built both images, scanned
+them, attested and signed them, and published the `iac` binaries with their checksums. The
+binaries were checked against `SHA256SUMS`, and one binary's provenance was verified with
+`gh attestation verify`. The image signatures and image attestations were not verified
+afterwards, and the runner image was released with one scan exception
+([decisions.md](decisions.md#scan-exceptions-in-a-release)).
+
+No real deployment has run the release images. Every real deployment so far used images built
+from source and pushed to a registry in the same account
+([validation-azure.md](validation-azure.md), [validation-gcp.md](validation-gcp.md)). The
+image mirror on both hosts is validated offline only, with mocked providers: whether the
+Azure cache and the GCP remote repository serve the images to Container Apps and Cloud Run
+has not been tried on a real deployment.
 
 ## Making a release (maintainers)
 
@@ -112,10 +121,17 @@ registry in the same account ([validation-azure.md](validation-azure.md),
    you want (required reviewers, and "Selected tags" limited to `v*`). The images job runs in
    it, so nothing is pushed until the environment allows the run.
 2. Tag a commit of the default branch with a version and push the tag. The workflow refuses a
-   tag on any other commit.
-3. After the first release, set the visibility of the `planapi` and `runner` packages to
+   tag on any other commit. On a repository owned by a personal account, the repository must
+   be public: GitHub refuses a provenance attestation for such a repository while it is
+   private, and the images job stops there.
+3. The workflow publishes an ordinary release. To publish a pre-release, mark it afterwards:
+   `gh release edit <version> --prerelease`.
+4. After the first release, set the visibility of the `planapi` and `runner` packages to
    public in their package settings: GitHub creates a new package as private, and adopters
    could not pull it.
+5. If the image scan stops the release on a finding you accept, record the exception in
+   [`.trivyignore.yaml`](../.trivyignore.yaml) for one file, with a reason and an expiry
+   date, and in [decisions.md](decisions.md#scan-exceptions-in-a-release); then tag again.
 
 The workflow uses only the job's `GITHUB_TOKEN` and GitHub's OIDC token for signing; it needs
 no stored secret.

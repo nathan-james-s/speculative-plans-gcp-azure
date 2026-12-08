@@ -429,7 +429,8 @@ free resources to plan, so you do not need infrastructure of your own. You need:
 
 - an Azure subscription where you are Owner, or a GCP project with billing where you have
   `roles/owner`. Use an empty one kept for this purpose;
-- Docker, to build the two container images (no release has been published yet);
+- Docker, to build the two container images (or use the images of a release, which no real
+  deployment has run yet: [releases.md](releases.md));
 - OpenTofu or Terraform;
 - about an hour the first time.
 

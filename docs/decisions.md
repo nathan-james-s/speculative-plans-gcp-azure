@@ -951,7 +951,9 @@ same way on both profiles.
 
 - **Default.** The roots deploy public placeholder images that deploy but do not plan, and
   `image_mirror = false`.
-- **Why.** No version is published yet; see [releases.md](releases.md).
+- **Why.** The first release is a pre-release whose images no real deployment has run yet,
+  and on GCP Cloud Run cannot pull them from `ghcr.io` without the image mirror; see
+  [releases.md](releases.md). The placeholders keep a first apply independent of both.
 - **Cost or risk.** A deployment with placeholders runs no plans. Pulling a public image at run
   time depends on that registry staying up.
 - **How to change it.** Set `images` to release digests or your own build. `image_mirror =
