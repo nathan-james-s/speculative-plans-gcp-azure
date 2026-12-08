@@ -107,9 +107,8 @@ developer of that workspace can read such a value in plan output
   only. See [deploy-production.md](deploy-production.md#state-in-other-subscriptions-or-projects).
 - **Images.** The default images are public placeholders that prove the infrastructure
   deploys but do not run plans; the `images_are_placeholders` output says `true` while they
-  are in use. Use release images ([releases.md](releases.md)) once a
-  release is published; until then, build the images and push them to a registry (next
-  section).
+  are in use. Set `images` to the digests of a release ([releases.md](releases.md)), or
+  build the images and push them to a registry (next section).
 - **Shared state containers.** Several workspaces may share one container under different
   prefixes. A prefix is empty (the whole container) or ends in `/`, for `azurerm` and `gcs`
   locations alike; anything else is refused at plan time, because a prefix like `team` would
@@ -126,10 +125,10 @@ developer of that workspace can read such a value in plan output
 
 The release workflow (`.github/workflows/release.yml`) builds, scans, attests, and signs
 both images on a version tag; [releases.md](releases.md) says how to use and verify release
-images on Azure (Container Apps can pull them from `ghcr.io` directly). No release has been
-published yet. Until one is, build them yourself and push them to
-an Azure Container Registry in the same subscription. Basic is enough (0.1666 USD a day; see
-[cost.md](cost.md)).
+images on Azure (Container Apps can pull them from `ghcr.io` directly). The first release,
+`v0.1.0`, is a pre-release, and no real deployment has run its images yet. To build them
+yourself instead, push them to an Azure Container Registry in the same subscription. Basic
+is enough (0.1666 USD a day; see [cost.md](cost.md)).
 
 ```bash
 az group create --name rg-specplan-images --location eastus --tags app=specplan

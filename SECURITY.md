@@ -16,8 +16,8 @@ in the next version; the advisory is published once a fix is available.
 
 ## Supported versions
 
-No release has been published yet. Until one is, fixes go to the default branch only. After
-that, the latest release is supported.
+The latest release is supported. Fixes are made on the default branch and reach a release
+with the next version; `v0.1.0`, the first, is a pre-release.
 
 ## In scope
 

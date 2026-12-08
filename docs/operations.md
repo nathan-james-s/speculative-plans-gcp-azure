@@ -276,8 +276,8 @@ Add only what a plan needs.
 
 Build your own images when you need a provider or version that is not in the mirror, or
 different tool versions. Your own plan policy needs no image of its own: see
-[The plan policy](#the-plan-policy). Until a release is published
-([releases.md](releases.md)), everyone builds their own.
+[The plan policy](#the-plan-policy). Otherwise you can run the images of a release
+([releases.md](releases.md)).
 
 ### Providers
 

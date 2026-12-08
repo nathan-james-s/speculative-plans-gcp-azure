@@ -9,8 +9,9 @@ evidence itself is in the dated records: [validation-azure.md](validation-azure.
 Words such as workspace, profile, conformance suite, and warm runner are defined in the
 [glossary](glossary.md).
 
-No release has been published yet. You build the two container images yourself; both deploy
-guides show how.
+The first release, `v0.1.0`, is a pre-release ([releases.md](releases.md)). No real
+deployment has run its images yet: every deployment recorded here ran images built from
+source, and both deploy guides show how to build them.
 
 ## The conformance suite, latest run on each host and profile
 
@@ -172,8 +173,9 @@ providers.
   applied the minimal profile with both tools, on Azure also with Agent ID on.
 - **A hardened variant of the deploy test.** None is built; the hardened deployments were
   applied by hand.
-- **The release workflow** (no version has been tagged) and **the weekly base image check**.
-  The CI workflow does run on this repository's pull requests.
+- **The release images on a real deployment.** The release workflow ran for `v0.1.0`, but no
+  deployment has run the images it published. The CI workflow, the weekly base image check,
+  and the weekly tool version check do run on this repository.
 - **On the hardened profiles**: the Azure default proxy VM size (the test subscription had
   no quota for it; another size was used), the Azure proxy VM installing security updates on
   Azure's own schedule (an on-demand install succeeded), and GCP bucket IP filtering (it
