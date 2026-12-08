@@ -5,7 +5,14 @@
 # secrets, or any platform identity has a key, client secret, or unexpected
 # federated credential. The rules are in tests/conformance/permcheck.
 #
-# Set up once, in the repository's Actions variables (no secrets):
+# Set up once, in the repository's Actions settings. The workflow stores no
+# credential: it signs in by OIDC federation. The values that identify your
+# account are kept as Actions secrets all the same, not as variables, because
+# GitHub prints a variable in the step log and masks a secret, and the logs of a
+# public repository can be read by anyone. Each job runs only when its switch, a
+# variable that identifies nothing, is set to true.
+#
+# Azure job. Variable SPECPLAN_PERMCHECK_AZURE = true, and these secrets:
 #   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID
 #       an Entra application with a federated credential for this workflow,
 #       Reader on the subscription, and the Microsoft Graph application
@@ -19,20 +26,25 @@
 #       A failed sign-in names the subject it was given.
 #   SPECPLAN_AZURE_RESOURCE_GROUP   the platform's resource group (output resource_group_name)
 #   SPECPLAN_AZURE_APP_IDS          client IDs of the API, CLI, and agent applications, comma-separated
-# The job is skipped until they are set.
 #
-# The gcp job checks a deploy/gcp deployment the same way. Set up once, also as
-# Actions variables:
+# GCP job, which checks a deploy/gcp deployment the same way. Variable
+# SPECPLAN_PERMCHECK_GCP = true, and these secrets:
 #   GCP_WORKLOAD_IDENTITY_PROVIDER  a workload identity provider trusting this
 #       repository's GitHub OIDC tokens (projects/<number>/locations/global/
 #       workloadIdentityPools/<pool>/providers/<provider>), whose principal holds,
 #       on the platform's project: roles/iam.securityReviewer, roles/run.viewer,
 #       roles/datastore.viewer (the assignments), and storage.hmacKeys.list and
 #       storage.managedFolders.list (a small custom role)
-#   SPECPLAN_GCP_PROJECT, SPECPLAN_GCP_REGION, SPECPLAN_GCP_NAME
-#       the project, region, and deploy/gcp name of the deployment
-# The pool must not be one that a platform identity trusts. The job is skipped
-# until they are set.
+#   SPECPLAN_GCP_PROJECT            the deployment's project
+# and these variables, which name no account:
+#   SPECPLAN_GCP_REGION, SPECPLAN_GCP_NAME   the region and deploy/gcp name of the deployment
+# The pool must not be one that a platform identity trusts.
+#
+# What masking does not cover: a finding, or an error from a cloud API, names
+# the identity, role, or resource it is about (a principal ID, a storage
+# account, a service account). Those names are not secrets of this workflow, so
+# they appear in the log. If the names of a deployment's resources must not be
+# public, run this workflow from a private repository.
 name: permcheck
 on:
   schedule:
@@ -44,7 +56,7 @@ permissions:
 
 jobs:
   azure:
-    if: ${{ vars.AZURE_CLIENT_ID != '' && vars.SPECPLAN_AZURE_RESOURCE_GROUP != '' }}
+    if: ${{ vars.SPECPLAN_PERMCHECK_AZURE == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -60,14 +72,24 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      # GitHub masks a secret as a whole. The application IDs are one secret,
+      # comma-separated, and an error names one of them alone.
+      - name: Mask each application ID
+        env:
+          APP_IDS: ${{ secrets.SPECPLAN_AZURE_APP_IDS }}
+        run: |
+          printf '%s\n' "$APP_IDS" | tr ',' '\n' | while IFS= read -r id; do
+            id=$(printf '%s' "$id" | tr -d '[:space:]')
+            [ -z "$id" ] || echo "::add-mask::$id"
+          done
       - name: Check permissions
         env:
-          SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-          RESOURCE_GROUP: ${{ vars.SPECPLAN_AZURE_RESOURCE_GROUP }}
-          APP_IDS: ${{ vars.SPECPLAN_AZURE_APP_IDS }}
+          SUBSCRIPTION: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          RESOURCE_GROUP: ${{ secrets.SPECPLAN_AZURE_RESOURCE_GROUP }}
+          APP_IDS: ${{ secrets.SPECPLAN_AZURE_APP_IDS }}
         run: >
           go run ./tests/conformance/cmd/permcheck
           -host azure -credential azcli
@@ -76,7 +98,7 @@ jobs:
           -app-ids "$APP_IDS"
 
   gcp:
-    if: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && vars.SPECPLAN_GCP_PROJECT != '' }}
+    if: ${{ vars.SPECPLAN_PERMCHECK_GCP == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -94,10 +116,10 @@ jobs:
       # GOOGLE_APPLICATION_CREDENTIALS, which permcheck reads and nothing else.
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
-          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
       - name: Check permissions
         env:
-          PROJECT: ${{ vars.SPECPLAN_GCP_PROJECT }}
+          PROJECT: ${{ secrets.SPECPLAN_GCP_PROJECT }}
           REGION: ${{ vars.SPECPLAN_GCP_REGION }}
           NAME: ${{ vars.SPECPLAN_GCP_NAME }}
         run: >

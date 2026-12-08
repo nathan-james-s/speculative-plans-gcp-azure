@@ -43,9 +43,12 @@ jobs:
         run: git merge-base --is-ancestor "$GITHUB_SHA" "origin/$DEFAULT_BRANCH"
       - name: Load pinned versions
         run: grep -v '^#' versions.env >> "$GITHUB_ENV"
+      # No build cache: what this workflow publishes is built from the tagged
+      # commit and the module checksums only, never from a cache another run wrote.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
+          cache: false
       - name: Install OpenTofu, Terragrunt, conftest, and gitleaks (checked against versions.env)
         run: make ci-tools
       # The generate test plans with a real provider from a mirror, as a runner
@@ -105,7 +108,7 @@ jobs:
       - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
         with:
           tofu_version: ${{ env.OPENTOFU_VERSION }}
-      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
@@ -141,9 +144,12 @@ jobs:
           persist-credentials: false
       - name: Load pinned versions
         run: grep -v '^#' versions.env >> "$GITHUB_ENV"
+      # No build cache: what this workflow publishes is built from the tagged
+      # commit and the module checksums only, never from a cache another run wrote.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
+          cache: false
       - name: Lint the GitHub Actions workflows
         run: go run "github.com/rhysd/actionlint/cmd/actionlint@${ACTIONLINT_VERSION}"
 
@@ -255,9 +261,12 @@ jobs:
           persist-credentials: false
       - name: Load pinned versions
         run: grep -v '^#' versions.env >> "$GITHUB_ENV"
+      # No build cache: what this workflow publishes is built from the tagged
+      # commit and the module checksums only, never from a cache another run wrote.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
+          cache: false
       - name: Build iac for each platform
         run: |
           mkdir -p dist
