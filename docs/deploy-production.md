@@ -415,8 +415,13 @@ fails if any plan identity can write, lock, or read across workspaces, any runne
 reach the shared records, any caller can reach state or secrets, or any platform identity has
 a key, client secret, unexpected federated credential, or (on GCP) HMAC key. The rules are in
 `tests/conformance/permcheck`. It signs in by OIDC federation with read-only rights and stores
-no secret; the comment at the top of the workflow lists the repository variables to set. Each
-job is skipped until they are set. The same checks ran against real deployments inside the
+no credential. The comment at the top of the workflow lists what to set: the values that
+identify your account (subscription, tenant, application IDs, project, workload identity
+provider) go in Actions secrets, not variables, because GitHub prints a variable in the step
+log and masks a secret, and anyone can read the logs of a public repository. Each job is
+skipped until its switch variable is set to `true`. A finding or a cloud API error still names
+the identity or resource it is about; run the workflow from a private repository if those
+names must not be public. The same checks ran against real deployments inside the
 conformance suite. From GitHub, the workflow has run against a GCP deployment through a
 workload identity pool and reported no findings. Against an Azure deployment it has not run
 from GitHub: its application needs the Microsoft Graph application permission
